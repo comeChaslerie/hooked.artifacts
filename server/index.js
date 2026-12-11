@@ -65,8 +65,7 @@ export class ArtifactsServer {
       return;
     }
 
-    const needsAuth = !pathname.startsWith('/api/health');
-    if (needsAuth && !validateRequest(req, this.token)) {
+    if (!validateRequest(req, this.token)) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not Found');
       return;
