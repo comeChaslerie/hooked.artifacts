@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
+  <rect width="800" height="600" fill="#f8f9fa"/>
+  
+  <!-- Header -->
+  <rect x="0" y="0" width="800" height="60" fill="#2c3e50"/>
+  <text x="40" y="40" fill="white" font-family="Arial, sans-serif" font-size="24" font-weight="bold">artifacts</text>
+  <rect x="400" y="15" width="80" height="30" fill="#3498db" rx="5"/>
+  <text x="440" y="35" fill="white" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">List</text>
+  <rect x="490" y="15" width="80" height="30" fill="#95a5a6" rx="5"/>
+  <text x="530" y="35" fill="white" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">New</text>
+  
+  <!-- Navigation -->
+  <rect x="20" y="80" width="80" height="30" fill="#3498db" rx="5"/>
+  <text x="60" y="100" fill="white" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">← Back</text>
+  
+  <!-- Artifact title -->
+  <text x="40" y="140" fill="#2c3e50" font-family="Arial, sans-serif" font-size="20" font-weight="bold">Image Artifact</text>
+  <text x="40" y="160" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">image-artifact &bull; Type: Image (PNG) &bull; Created: 2h ago</text>
+  
+  <!-- Action buttons -->
+  <rect x="500" y="130" width="80" height="30" fill="#3498db" rx="5"/>
+  <text x="540" y="150" fill="white" font-family="Arial, sans-serif" font-size="12" text-anchor="middle">Update</text>
+  <rect x="600" y="130" width="80" height="30" fill="#e74c3c" rx="5"/>
+  <text x="640" y="150" fill="white" font-family="Arial, sans-serif" font-size="12" text-anchor="middle">Delete</text>
+  
+  <!-- Artifact content area -->
+  <rect x="20" y="220" width="760" height="300" fill="white" stroke="#e0e0e0" rx="5"/>
+  
+  <!-- Simulated image -->
+  <rect x="40" y="240" width="720" height="200" fill="#ecf0f1" stroke="#bdc3c7" rx="5"/>
+  <text x="400" y="320" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="24" text-anchor="middle">🖼️ Image Preview</text>
+  <text x="400" y="350" fill="#95a5a6" font-family="Arial, sans-serif" font-size="12" text-anchor="middle">PNG Image (1280x720)</text>
+  
+  <!-- Image info -->
+  <text x="40" y="460" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">Dimensions: 1280x720px</text>
+  <text x="40" y="480" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">Size: 2.4 MB</text>
+  <text x="40" y="500" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">Format: PNG</text>
+  
+  <!-- Selection mode indicator -->
+  <rect x="20" y="540" width="800" height="40" fill="#fff3cd" rx="5"/>
+  <text x="40" y="560" fill="#856404" font-family="Arial, sans-serif" font-size="14">✨ Click on the image to select coordinates and comment</text>
+  
+  <!-- Comments section -->
+  <text x="40" y="580" fill="#2c3e50" font-family="Arial, sans-serif" font-size="14" font-weight="bold">Comments (1)</text>
+  
+  <!-- Comment 1 -->
+  <rect x="40" y="590" width="720" height="60" fill="#f8f9fa" stroke="#e0e0e0" rx="5"/>
+  <text x="50" y="610" fill="#2c3e50" font-family="Arial, sans-serif" font-size="12">📌 <strong>Agent</strong> - 1h ago at (50%, 75%)</text>
+  <text x="50" y="630" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">Can you adjust the colors in this area?</text>
+</svg>
