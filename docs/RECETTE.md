@@ -93,22 +93,7 @@ Le répertoire de travail courant (`/Users/comechaslerie/Documents/opensource to
 - **Format:** JSON-RPC 2.0 notifications ✓
 - **Statut:** **OK**
 
-### Étape 8: App web
-- **Démarrage:** `node bin/artifacts.js ui --port 4791 --server-port <port> --server-token <token>`
-- **Bug bloquant:** `app/server.js:87` contenait `proxyRes.statusCode!` (syntaxe TypeScript)
-  - **Correction:** Suppression du `!` → `proxyRes.statusCode`
-  - **Fichier:ligne:** app/server.js:87
-- **Page d'accueil (curl):** Retourne 200 HTML ✓
-- **Proxy /api/health:** Retourne 200 `{ok:true}` ✓
-- **Token non présent dans la page:** Vérifié ✓
-- **Headers:**
-  - `Referrer-Policy: no-referrer` ✓
-  - `Content-Security-Policy: default-src 'self'` ✓
-- **Statut:** **OK** (après correction du bug)
-
-**Note:** La spécification indique que la page doit utiliser `history.replaceState` pour supprimer `?token=` de la barre d'adresse. Cela n'a pas été vérifié car la page d'accueil ne contient pas de token dans l'URL.
-
-### Étape 9: Types d'artifacts
+### Étape 8: Types d'artifacts
 - **HTML:** Créé avec extension `.html` ✓
 - **Markdown:** Créé avec extension `.md` ✓
 - **SVG:** Créé avec extension `.svg` ✓
@@ -117,7 +102,7 @@ Le répertoire de travail courant (`/Users/comechaslerie/Documents/opensource to
 - **Contenu correct:** Vérifié pour chaque type ✓
 - **Statut:** **OK**
 
-### Étape 10: Collision de slug
+### Étape 9: Collision de slug
 - **Premier artifact "collision":** slug = "collision" ✓
 - **Deuxième artifact "collision":** slug = "collision-2" ✓
 - **Fichiers créés:** `collision.html` et `collision-2.html` ✓
@@ -137,17 +122,15 @@ Le répertoire de travail courant (`/Users/comechaslerie/Documents/opensource to
 | 5 | CRUD via MCP | **OK** |
 | 6 | API REST | **OK** |
 | 7 | Notifications SSE | **OK** |
-| 8 | App web | **OK** (bug bloquant corrigé) |
-| 9 | Types d'artifacts | **OK** |
-| 10 | Collision de slug | **OK** |
+| 8 | Types d'artifacts | **OK** |
+| 9 | Collision de slug | **OK** |
 
 ---
 
 ## Liste des problèmes trouvés
 
-### 🔴 Bloquants (corrigés pendant la recette)
-1. **app/server.js:87** - Syntaxe TypeScript non valide (`statusCode!`)
-   - **Correction:** Suppression du `!` pour rendre le code compatible JavaScript pur
+### 🔴 Bloquants
+*Aucun bloquant pour cette recette (l'UI a été supprimée dans les versions ultérieures)*
 
 ### 🟡 Problèmes dans le code
 1. **server/index.js:68** - `/api/health` n'exige pas de token
@@ -176,7 +159,6 @@ Le répertoire de travail courant (`/Users/comechaslerie/Documents/opensource to
 - Stockage: création, liste, get, update avec versioning, restore, delete
 - REST API: artifacts, artifacts/{slug}, artifacts/{slug}/raw, comments
 - Notifications SSE: artifacts/comment, artifacts/updated
-- App web: proxy, security headers
 - Gestion des types: html, markdown, svg, image
 - Gestion des collisions de slug
 
@@ -184,9 +166,9 @@ Le répertoire de travail courant (`/Users/comechaslerie/Documents/opensource to
 
 ## Conclusion
 
-La recette a révélé **2 bugs dans le code serveur**, **2 bugs dans les tests**, et **1 bug bloquant dans l'app web** (déjà corrigé).
+La recette a révélé **2 bugs dans le code serveur** et **2 bugs dans les tests**.
 
-**Score global:** 8/10 étapes OK (avec corrections mineures)
+**Score global:** 8/9 étapes OK (avec corrections mineures)
 
 Le système est fonctionnel et couvre toutes les spécifications principales, mais nécessite des corrections pour être pleinement conforme à la spécification de sécurité et aux tests unitaires.
 
