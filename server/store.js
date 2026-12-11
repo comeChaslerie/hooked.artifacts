@@ -1,0 +1,213 @@
+/**
+ * Artifact storage module
+ * Manages artifacts in ~/.artifacts/ with versioning
+ */
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync, copyFileSync } from 'node:fs';
+import { join, dirname, basename, extname } from 'node:path';
+import { getArtifactsHome } from './auth.js';
+
+const TYPE_EXTENSIONS = {
+  html: ['.html'],
+  markdown: ['.md'],
+  svg: ['.svg'],
+  image: ['.png', '.jpg', '.jpeg', '.webp', '.gif']
+};
+
+const EXT_TO_TYPE = {};
+for (const [type, exts] of Object.entries(TYPE_EXTENSIONS)) {
+  for (const ext of exts) {
+    EXT_TO_TYPE[ext] = type;
+  }
+}
+
+const INDEX_FILE = 'index.json';
+const VERSIONS_DIR = '.versions';
+
+export function initStorage(artifactsHome) {
+  if (!existsSync(artifactsHome)) {
+    mkdirSync(artifactsHome, { recursive: true, mode: 0o700 });
+  }
+  const indexPath = join(artifactsHome, INDEX_FILE);
+  if (!existsSync(indexPath)) {
+    writeFileSync(indexPath, JSON.stringify({}, null, 2), { mode: 0o600 });
+  }
+  const versionsDir = join(artifactsHome, VERSIONS_DIR);
+  if (!existsSync(versionsDir)) {
+    mkdirSync(versionsDir, { recursive: true, mode: 0o700 });
+  }
+}
+
+export function generateSlug(artifactsHome, name) {
+  const index = readIndex(artifactsHome);
+  let slug = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, '') || 'artifact';
+  let candidate = slug;
+  let counter = 2;
+  while (index[candidate]) {
+    candidate = `${slug}-${counter}`;
+    counter++;
+  }
+  return candidate;
+}
+
+export function readIndex(artifactsHome) {
+  const indexPath = join(artifactsHome, INDEX_FILE);
+  if (!existsSync(indexPath)) return {};
+  try {
+    return JSON.parse(readFileSync(indexPath, 'utf-8'));
+  } catch {
+    return {};
+  }
+}
+
+export function writeIndex(artifactsHome, index) {
+  const indexPath = join(artifactsHome, INDEX_FILE);
+  writeFileSync(indexPath, JSON.stringify(index, null, 2), { mode: 0o600 });
+}
+
+export function getArtifactMetadata(artifactsHome, slug) {
+  return readIndex(artifactsHome)[slug] || null;
+}
+
+export function createArtifact(artifactsHome, name, type, content) {
+  const slug = generateSlug(artifactsHome, name);
+  const ext = getExtensionForType(type);
+  const path = join(artifactsHome, `${slug}${ext}`);
+  if (Buffer.isBuffer(content)) {
+    writeFileSync(path, content);
+  } else {
+    writeFileSync(path, content, 'utf-8');
+  }
+  const now = new Date().toISOString();
+  const metadata = { name, type, ext, slug, createdAt: now, updatedAt: now, versions: [] };
+  const index = readIndex(artifactsHome);
+  index[slug] = metadata;
+  writeIndex(artifactsHome, index);
+  return { slug, path, ...metadata };
+}
+
+function getExtensionForType(type) {
+  const exts = TYPE_EXTENSIONS[type];
+  if (!exts) throw new Error(`Unknown type: ${type}`);
+  return exts[0];
+}
+
+export function getTypeFromExtension(ext) {
+  return EXT_TO_TYPE[ext.toLowerCase()] || 'unknown';
+}
+
+export function getTypeFromPath(path) {
+  return getTypeFromExtension(extname(path).toLowerCase());
+}
+
+export function updateArtifact(artifactsHome, slug, content) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const path = join(artifactsHome, `${slug}${metadata.ext}`);
+  const now = new Date().toISOString();
+  const versionNum = metadata.versions.length + 1;
+  const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
+  if (!existsSync(versionPath)) {
+    mkdirSync(versionPath, { recursive: true, mode: 0o700 });
+  }
+  const archivedPath = join(versionPath, `v${versionNum}${metadata.ext}`);
+  if (existsSync(path)) {
+    copyFileSync(path, archivedPath);
+  }
+  if (Buffer.isBuffer(content)) {
+    writeFileSync(path, content);
+  } else {
+    writeFileSync(path, content, 'utf-8');
+  }
+  metadata.updatedAt = now;
+  metadata.versions.push({ version: versionNum, timestamp: now, path: archivedPath });
+  const index = readIndex(artifactsHome);
+  index[slug] = metadata;
+  writeIndex(artifactsHome, index);
+  return { slug, version: versionNum, updatedAt: now };
+}
+
+export function getArtifact(artifactsHome, slug) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const path = join(artifactsHome, `${slug}${metadata.ext}`);
+  if (!existsSync(path)) throw new Error(`Artifact file not found: ${path}`);
+  const content = readFileSync(path, 'utf-8');
+  return { slug, ...metadata, content, version: metadata.versions.length + 1 };
+}
+
+export function getArtifactRaw(artifactsHome, slug) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const path = join(artifactsHome, `${slug}${metadata.ext}`);
+  if (!existsSync(path)) throw new Error(`Artifact file not found: ${path}`);
+  return readFileSync(path);
+}
+
+export function listArtifacts(artifactsHome) {
+  return Object.values(readIndex(artifactsHome));
+}
+
+export function deleteArtifact(artifactsHome, slug) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const path = join(artifactsHome, `${slug}${metadata.ext}`);
+  if (existsSync(path)) rmSync(path);
+  const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
+  if (existsSync(versionPath)) rmSync(versionPath, { recursive: true, force: true });
+  const index = readIndex(artifactsHome);
+  delete index[slug];
+  writeIndex(artifactsHome, index);
+}
+
+export function listVersions(artifactsHome, slug) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  return metadata.versions.map(v => ({ version: v.version, timestamp: v.timestamp }));
+}
+
+export function restoreVersion(artifactsHome, slug, version) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const versionInfo = metadata.versions.find(v => v.version === version);
+  if (!versionInfo) throw new Error(`Version ${version} not found for artifact ${slug}`);
+  const path = join(artifactsHome, `${slug}${metadata.ext}`);
+  const newVersionNum = metadata.versions.length + 1;
+  const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
+  if (!existsSync(versionPath)) mkdirSync(versionPath, { recursive: true, mode: 0o700 });
+  const archivePath = join(versionPath, `v${newVersionNum}${metadata.ext}`);
+  if (existsSync(path)) copyFileSync(path, archivePath);
+  copyFileSync(versionInfo.path, path);
+  const now = new Date().toISOString();
+  metadata.updatedAt = now;
+  metadata.versions.push({ version: newVersionNum, timestamp: now, path: archivePath });
+  const index = readIndex(artifactsHome);
+  index[slug] = metadata;
+  writeIndex(artifactsHome, index);
+  return { slug, version: versionInfo.version, restoredAt: now };
+}
+
+export function addComment(artifactsHome, slug, zone, comment) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const now = new Date().toISOString();
+  const commentEntry = { slug, timestamp: now, zone, comment };
+  if (!metadata.sessions) metadata.sessions = [];
+  metadata.sessions.push(commentEntry);
+  const index = readIndex(artifactsHome);
+  index[slug] = metadata;
+  writeIndex(artifactsHome, index);
+  return { ...commentEntry, artifact: metadata };
+}
+
+export function getComments(artifactsHome, slug) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  return metadata?.sessions || [];
+}
+
+export default {
+  initStorage, generateSlug, readIndex, writeIndex, getArtifactMetadata,
+  createArtifact, updateArtifact, getArtifact, getArtifactRaw, listArtifacts,
+  deleteArtifact, listVersions, restoreVersion, getTypeFromExtension,
+  getTypeFromPath, addComment, getComments
+};

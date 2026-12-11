@@ -1,0 +1,21 @@
+{
+  "name": "artifacts",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Universal artifact system for agents",
+  "main": "bin/artifacts.js",
+  "bin": {
+    "artifacts": "bin/artifacts.js"
+  },
+  "scripts": {
+    "serve": "node bin/artifacts.js serve",
+    "ui": "node bin/artifacts.js ui",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": ["artifacts", "mcp", "agent"],
+  "author": "",
+  "license": "MIT"
+}
