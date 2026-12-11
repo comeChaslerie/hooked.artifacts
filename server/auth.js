@@ -54,13 +54,13 @@ export function getArtifactsHome(envOverride) {
 }
 
 /**
- * Write server config to ~/.artifacts/server.json with mode 0600
+ * Write server config to server.json with mode 0600
  * @param {string} artifactsHome
  * @param {number} port
  * @param {string} token
  */
 export function writeServerConfig(artifactsHome, port, token) {
-  const configDir = join(homedir(), '.artifacts');
+  const configDir = artifactsHome;
   const configPath = join(configDir, 'server.json');
 
   if (!existsSync(configDir)) {
