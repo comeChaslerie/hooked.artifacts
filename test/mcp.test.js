@@ -91,7 +91,8 @@ describe('MCP', () => {
         params: { name: 'unknown_tool', arguments: {} }
       }));
       assert.strictEqual(response.status, 200);
-      assert(response.body.result.isError);
+      assert(response.body.error);
+      assert.strictEqual(response.body.error.code, -32601);
     });
 
     it('should handle invalid JSON-RPC version', async () => {
