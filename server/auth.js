@@ -90,34 +90,47 @@ export function isValidHost(host) {
 
 /**
  * Validate request authentication
+ * Returns: { valid: boolean, hostInvalid: boolean, tokenMissing: boolean, tokenInvalid: boolean }
  * @param {import('node:http').IncomingMessage} req
  * @param {string} expectedToken
- * @returns {boolean}
+ * @returns {object} validation result
  */
 export function validateRequest(req, expectedToken) {
   const host = req.headers.host;
   if (!isValidHost(host)) {
-    return false;
+    return { valid: false, hostInvalid: true, tokenMissing: false, tokenInvalid: false };
   }
 
   const token = req.headers['x-artifacts-token'];
-  if (!token || token !== expectedToken) {
-    return false;
+  if (!token) {
+    return { valid: false, hostInvalid: false, tokenMissing: true, tokenInvalid: false };
+  }
+  if (token !== expectedToken) {
+    return { valid: false, hostInvalid: false, tokenMissing: false, tokenInvalid: true };
   }
 
-  return true;
+  return { valid: true, hostInvalid: false, tokenMissing: false, tokenInvalid: false };
 }
 
 /**
- * Create auth middleware that returns 404 for invalid requests
+ * Create auth middleware with proper HTTP status codes
  * @param {string} token
  * @returns {Function} middleware function
  */
 export function createAuthMiddleware(token) {
   return (req, res, next) => {
-    if (!validateRequest(req, token)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not Found');
+    const result = validateRequest(req, token);
+    if (!result.valid) {
+      if (result.hostInvalid) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Not Found');
+      } else if (result.tokenMissing) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Missing X-Artifacts-Token header' }));
+      } else if (result.tokenInvalid) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid token' }));
+      }
       return;
     }
     next();
