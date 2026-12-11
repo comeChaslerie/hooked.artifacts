@@ -30,8 +30,8 @@ describe('Storage', () => {
 
   const request = (path, options = {}) => {
     return httpRequest(`http://127.0.0.1:${port}${path}`, {
-      headers: { 'X-Artifacts-Token': token },
-      ...options
+      ...options,
+      headers: { 'X-Artifacts-Token': token, ...(options.headers || {}) }
     });
   };
 
