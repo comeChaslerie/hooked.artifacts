@@ -34,11 +34,8 @@
 - **Changement:** Merge des headers pour inclure `X-Artifacts-Token` dans toutes les requêtes
 - **Raison:** La fonction `request` helper écrasait le token avec les headers passés en option
 
-### Correction supplémentaire (précédente)
-- **Fichier:** app/server.js:87
-- **Changement:** Suppression du `!` dans `proxyRes.statusCode!` (syntaxe TypeScript non valide en JS pur)
-
 ---
+
 
 ## Résultats détaillés (RECETTE V2)
 
@@ -93,17 +90,7 @@
 - **Format:** JSON-RPC 2.0 notifications ✅
 - **Statut:** **OK**
 
-### Étape 8: App web
-- **Démarrage:** `node bin/artifacts.js ui --port 4792 --server-port <port> --server-token <token>`
-- **Page d'accueil:** Retourne **200 HTML** ✅
-- **Proxy /api/health:** Retourne **200** `{ok:true}` ✅
-- **Token non présent dans la page:** Vérifié ✅
-- **Headers:**
-  - `Referrer-Policy: no-referrer` ✅
-  - `Content-Security-Policy: default-src 'self'` ✅
-- **Statut:** **OK**
-
-### Étape 9: Types d'artifacts
+### Étape 8: Types d'artifacts
 - **HTML:** Créé avec extension `.html` ✅
 - **Markdown:** Créé avec extension `.md` ✅
 - **SVG:** Créé avec extension `.svg` ✅
@@ -112,7 +99,7 @@
 - **Contenu correct:** Vérifié pour chaque type ✅
 - **Statut:** **OK**
 
-### Étape 10: Collision de slug
+### Étape 9: Collision de slug
 - **Premier artifact "collision":** slug = **"collision"** ✅
 - **Deuxième artifact "collision":** slug = **"collision-2"** ✅
 - **Fichiers créés:** `collision.html` et `collision-2.html` ✅
@@ -132,11 +119,10 @@
 | 5 | CRUD via MCP | ✅ | ✅ |
 | 6 | API REST | ✅ | ✅ |
 | 7 | Notifications SSE | ✅ | ✅ |
-| 8 | App web | ✅ (après fix) | ✅ |
-| 9 | Types d'artifacts | ✅ | ✅ |
-| 10 | Collision de slug | ✅ | ✅ |
+| 8 | Types d'artifacts | ✅ | ✅ |
+| 9 | Collision de slug | ✅ | ✅ |
 
-**Score global:** 10/10 étapes OK ✅
+**Score global:** 9/9 étapes OK ✅
 
 ---
 
@@ -166,7 +152,6 @@ Toutes les fonctionnalités qui fonctionnaient en V1 ont été **re-vérifiées*
 - ✅ CRUD (create, list, get, update, delete, restore)
 - ✅ REST API (tous les endpoints)
 - ✅ Notifications SSE
-- ✅ App web (proxy, headers)
 - ✅ Types et collision de slug
 
 Aucune régression détectée.
@@ -180,7 +165,7 @@ Aucune régression détectée.
 Le système **artifacts** est maintenant **pleinement conforme** à la spécification et passe **toutes les étapes de la recette** sans erreur.
 
 **Stats:**
-- 10/10 étapes OK
+- 9/9 étapes OK
 - 22/22 tests unitaires passés
 - 0 régression
 - 4 commits de correction appliqués

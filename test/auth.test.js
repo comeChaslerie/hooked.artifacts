@@ -82,3 +82,19 @@ describe('Authentication', () => {
     assert(response.body.id === 1);
   });
 });
+
+describe('CLI', () => {
+  it('should not have ui command', async () => {
+    const { exec } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execAsync = promisify(exec);
+    
+    try {
+      await execAsync('node bin/artifacts.js ui');
+      assert.fail('UI command should not exist');
+    } catch (err) {
+      assert(err.code === 1);
+      assert(err.stdout.includes('Usage:') || err.stderr.includes('Usage:'));
+    }
+  });
+});

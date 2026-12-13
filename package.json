@@ -9,11 +9,10 @@
   },
   "scripts": {
     "serve": "node bin/artifacts.js serve",
-    "ui": "node bin/artifacts.js ui",
     "test": "node --test test/"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22"
   },
   "keywords": ["artifacts", "mcp", "agent"],
   "author": "",

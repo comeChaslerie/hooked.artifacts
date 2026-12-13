@@ -66,14 +66,9 @@ export class ArtifactsServer {
     }
 
     const token = req.headers['x-artifacts-token'];
-    if (!token) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Missing X-Artifacts-Token header' }));
-      return;
-    }
-    if (token !== this.token) {
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Invalid token' }));
+    if (!token || token !== this.token) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not Found');
       return;
     }
 
