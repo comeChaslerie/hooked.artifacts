@@ -59,7 +59,7 @@ describe('Storage', () => {
         })
       });
       assert.strictEqual(response.status, 200);
-      assert(response.body.result.content.slug);
+      assert(response.body.result.structuredContent.slug);
     });
 
     it('should handle slug collision', async () => {
@@ -71,7 +71,7 @@ describe('Storage', () => {
           params: { name: 'artifacts_create', arguments: { name: 'coll-test', type: 'html', content: '<h1>1</h1>' } }
         })
       });
-      const s1 = r1.body.result.content.slug;
+      const s1 = r1.body.result.structuredContent.slug;
       const r2 = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
@@ -80,7 +80,7 @@ describe('Storage', () => {
           params: { name: 'artifacts_create', arguments: { name: 'coll-test', type: 'html', content: '<h1>2</h1>' } }
         })
       });
-      const s2 = r2.body.result.content.slug;
+      const s2 = r2.body.result.structuredContent.slug;
       assert.notStrictEqual(s1, s2);
       assert(s1.endsWith('-2') || s2.endsWith('-2'));
     });
@@ -104,7 +104,7 @@ describe('Storage', () => {
           params: { name: 'artifacts_create', arguments: { name: 'GetTest', type: 'markdown', content: '# Test' } }
         })
       });
-      const slug = cr.body.result.content.slug;
+      const slug = cr.body.result.structuredContent.slug;
       const response = await request(`/api/artifacts/${slug}`);
       assert.strictEqual(response.status, 200);
       assert.strictEqual(response.body.slug, slug);
@@ -123,7 +123,7 @@ describe('Storage', () => {
           params: { name: 'artifacts_create', arguments: { name: 'RawTest', type: 'html', content: '<h1>Raw</h1>' } }
         })
       });
-      const slug = cr.body.result.content.slug;
+      const slug = cr.body.result.structuredContent.slug;
       const response = await request(`/api/artifacts/${slug}/raw`);
       assert.strictEqual(response.status, 200);
       assert(response.text.includes('<h1>Raw</h1>'));
@@ -140,7 +140,7 @@ describe('Storage', () => {
           params: { name: 'artifacts_create', arguments: { name: 'CommentTest', type: 'html', content: '<h1>C</h1>' } }
         })
       });
-      const slug = cr.body.result.content.slug;
+      const slug = cr.body.result.structuredContent.slug;
       const cm = await request(`/api/artifacts/${slug}/comments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

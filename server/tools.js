@@ -6,7 +6,7 @@ import * as store from './store.js';
 import { notify } from './notify.js';
 
 export function createTools(artifactsHome) {
-  return {
+  const tools = {
     artifacts_create: {
       description: 'Create a new artifact',
       inputSchema: {
@@ -109,6 +109,13 @@ export function createTools(artifactsHome) {
       }
     }
   };
+  // Dispatch a tool call by name (used by the MCP server). Handlers are async.
+  tools.executeTool = async (name, args) => {
+    const tool = tools[name];
+    if (!tool) throw new Error(`Unknown tool: ${name}`);
+    return tool.handler(args);
+  };
+  return tools;
 }
 
 export default createTools;
