@@ -56,7 +56,7 @@ The MCP server exposes the following tools via the `/mcp` endpoint:
 
 - All requests require `X-Artifacts-Token` header
 - `Host` header must be `127.0.0.1` or `localhost` (returns 404 otherwise)
-- Invalid or missing token returns 401/403
+- Invalid or missing token returns 404 (never 401/403, to avoid confirming the port is live)
 - Missing Host header or invalid host returns 404
 
 ## Storage

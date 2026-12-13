@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
+  <rect width="800" height="600" fill="#f8f9fa"/>
+  
+  <!-- Header -->
+  <rect x="0" y="0" width="800" height="60" fill="#2c3e50"/>
+  <text x="40" y="40" fill="white" font-family="Arial, sans-serif" font-size="24" font-weight="bold">artifacts</text>
+  <rect x="400" y="15" width="80" height="30" fill="#3498db" rx="5"/>
+  <text x="440" y="35" fill="white" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">List</text>
+  <rect x="490" y="15" width="80" height="30" fill="#95a5a6" rx="5"/>
+  <text x="530" y="35" fill="white" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">New</text>
+  
+  <!-- Navigation -->
+  <rect x="20" y="80" width="80" height="30" fill="#3498db" rx="5"/>
+  <text x="60" y="100" fill="white" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">← Back</text>
+  
+  <!-- Artifact title -->
+  <text x="40" y="140" fill="#2c3e50" font-family="Arial, sans-serif" font-size="20" font-weight="bold">SVG Artifact</text>
+  <text x="40" y="160" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">svg-artifact &bull; Type: SVG &bull; Created: 2h ago</text>
+  
+  <!-- Action buttons -->
+  <rect x="500" y="130" width="80" height="30" fill="#3498db" rx="5"/>
+  <text x="540" y="150" fill="white" font-family="Arial, sans-serif" font-size="12" text-anchor="middle">Update</text>
+  <rect x="600" y="130" width="80" height="30" fill="#e74c3c" rx="5"/>
+  <text x="640" y="150" fill="white" font-family="Arial, sans-serif" font-size="12" text-anchor="middle">Delete</text>
+  
+  <!-- Artifact content area -->
+  <rect x="20" y="220" width="760" height="300" fill="white" stroke="#e0e0e0" rx="5"/>
+  
+  <!-- Simulated SVG content -->
+  <g transform="translate(200, 250)">
+    <!-- Sample SVG graphic -->
+    <rect x="100" y="50" width="200" height="100" fill="#3498db" stroke="#2c3e50" stroke-width="2" rx="5"/>
+    <circle cx="200" cy="100" r="30" fill="#e74c3c" stroke="#c0392b" stroke-width="2"/>
+    <polygon points="150,80 180,50 210,80" fill="#2ecc71" stroke="#27ae60" stroke-width="2"/>
+    <text x="100" y="180" fill="#2c3e50" font-family="Arial, sans-serif" font-size="14">Sample SVG Graphic</text>
+  </g>
+  
+  <!-- Simulated SVG code -->
+  <rect x="40" y="230" width="150" height="200" fill="#282c34" rx="3"/>
+  <text x="50" y="250" fill="#abb2bf" font-family="Courier, monospace" font-size="10">&lt;svg width="300"</text>
+  <text x="50" y="270" fill="#abb2bf" font-family="Courier, monospace" font-size="10">&lt;rect x="0" y="0"</text>
+  <text x="50" y="290" fill="#abb2bf" font-family="Courier, monospace" font-size="10">&lt;circle cx="100"</text>
+  <text x="50" y="310" fill="#abb2bf" font-family="Courier, monospace" font-size="10">&lt;polygon points=</text>
+  <text x="50" y="330" fill="#abb2bf" font-family="Courier, monospace" font-size="10">&lt;/svg&gt;</text>
+  
+  <!-- Selection mode indicator -->
+  <rect x="20" y="540" width="800" height="40" fill="#fff3cd" rx="5"/>
+  <text x="40" y="560" fill="#856404" font-family="Arial, sans-serif" font-size="14">✨ Click on SVG elements to select and comment</text>
+  
+  <!-- Comments section -->
+  <text x="40" y="580" fill="#2c3e50" font-family="Arial, sans-serif" font-size="14" font-weight="bold">Comments (1)</text>
+  
+  <!-- Comment 1 -->
+  <rect x="40" y="590" width="720" height="60" fill="#f8f9fa" stroke="#e0e0e0" rx="5"/>
+  <text x="50" y="610" fill="#2c3e50" font-family="Arial, sans-serif" font-size="12">📌 <strong>Agent</strong> - 1h ago on &lt;circle&gt;</text>
+  <text x="50" y="630" fill="#7f8c8d" font-family="Arial, sans-serif" font-size="12">Make the circle a bit larger?</text>
+</svg>
