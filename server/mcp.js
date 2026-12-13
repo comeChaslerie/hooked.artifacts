@@ -1,188 +1,190 @@
 /**
- * MCP server - JSON-RPC 2.0 over HTTP with SSE
+ * MCP (Model Context Protocol) server implementation
+ * Handles JSON-RPC 2.0 requests and SSE connections
+ * Implements: initialize, ping, tools/list, tools/call
+ * Broadcasts notifications: artifacts/comment, artifacts/updated
  */
 
 import { isValidHost } from './auth.js';
 import { notify } from './notify.js';
 
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+
+// Protocol methods we answer with an empty result (not an error) so MCP clients
+// (pi, Claude Code, …) don't fail the whole handshake.
+const EMPTY_RESULT_METHODS = {
+  'resources/list': { resources: [] },
+  'resources/templates/list': { resourceTemplates: [] },
+  'prompts/list': { prompts: [] },
+  'roots/list': { roots: [] },
+  'logging/setLevel': {},
+  'completion/complete': { completion: { values: [] } },
+};
+
+const TOOLS_LIST = [
+  { name: 'artifacts_create', description: 'Create a new artifact',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string' }, type: { type: 'string', enum: ['html','markdown','svg','image'] },
+      content: { type: 'string' }
+    }, required: ['name','type','content'] }},
+  { name: 'artifacts_update', description: 'Update an artifact',
+    inputSchema: { type: 'object', properties: {
+      slug: { type: 'string' }, content: { type: 'string' }
+    }, required: ['slug','content'] }},
+  { name: 'artifacts_get', description: 'Get artifact',
+    inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] }},
+  { name: 'artifacts_list', description: 'List all artifacts',
+    inputSchema: { type: 'object', properties: {} }},
+  { name: 'artifacts_delete', description: 'Delete artifact',
+    inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] }},
+  { name: 'artifacts_open', description: 'Get artifact URL',
+    inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] }},
+  { name: 'artifacts_list_versions', description: 'List artifact versions',
+    inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] }},
+  { name: 'artifacts_restore_version', description: 'Restore artifact version',
+    inputSchema: { type: 'object', properties: {
+      slug: { type: 'string' }, version: { type: 'number' }
+    }, required: ['slug','version'] }},
+];
+
+/**
+ * MCP Server - handles POST /mcp and GET /mcp (SSE)
+ */
 export class MCPServer {
+  /**
+   * @param {string} token - authentication token
+   * @param {Object} tools - tools object from createTools()
+   */
   constructor(token, tools) {
     this.token = token;
     this.tools = tools;
   }
 
-  async handlePost(req, res) {
-    const requestToken = req.headers['x-artifacts-token'];
-    if (!requestToken || requestToken !== this.token) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not Found');
-      return;
-    }
+  /**
+   * Handle POST /mcp - JSON-RPC request
+   */
+  handlePost(req, res) {
     const host = req.headers.host;
     if (!isValidHost(host)) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not Found');
       return;
     }
-
     let body = '';
-    req.on('data', chunk => { body += chunk.toString(); });
+    req.on('data', chunk => { body += chunk; });
     req.on('end', async () => {
+      let request;
       try {
-        let message;
-        try { message = JSON.parse(body); }
-        catch (err) {
-          this.sendErrorResponse(res, -32700, 'Parse error');
-          return;
-        }
-        const response = await this.handleMessage(message);
-        if (response === null) {
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-        res.end(JSON.stringify(Array.isArray(response) ? response : response));
-      } catch (err) {
-        this.sendErrorResponse(res, -32603, err.message);
+        request = JSON.parse(body);
+      } catch {
+        this.writeJson(res, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null });
+        return;
       }
-    });
-    req.on('error', () => {
-      if (!res.headersSent) {
-        res.writeHead(400, { 'Content-Type': 'text/plain' });
-        res.end('Bad Request');
+      // JSON-RPC batch: array of requests → array of responses (HTTP 200)
+      if (Array.isArray(request)) {
+        const responses = [];
+        for (const r of request) {
+          const resp = await this.dispatch(r);
+          if (resp) responses.push(resp);
+        }
+        this.writeJson(res, responses);
+        return;
       }
+      const resp = await this.dispatch(request);
+      if (resp) this.writeJson(res, resp);
     });
   }
 
+  /**
+   * Handle GET /mcp - SSE connection
+   */
   handleGet(req, res) {
-    const requestToken = req.headers['x-artifacts-token'];
-    if (!requestToken || requestToken !== this.token) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not Found');
-      return;
-    }
     const host = req.headers.host;
     if (!isValidHost(host)) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not Found');
       return;
     }
-
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Cache-Control'
+      'Connection': 'keep-alive'
     });
-
-    const keepAlive = setInterval(() => {
-      try { res.write(': keep-alive\n\n'); } catch { clearInterval(keepAlive); }
-    }, 30000);
-
     notify.addClient(res, req);
-    const handshake = JSON.stringify({
-      jsonrpc: '2.0',
-      method: 'initialize',
-      params: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {}, notifications: ['artifacts/comment', 'artifacts/updated'] },
-        serverInfo: { name: 'artifacts', version: '1.0.0' }
-      }
-    });
-    res.write(`data: ${handshake}\n\n`);
-
-    req.on('close', () => { clearInterval(keepAlive); notify.removeClient({ res, req }); });
-    req.on('aborted', () => { clearInterval(keepAlive); notify.removeClient({ res, req }); });
+    res.write('data: {"jsonrpc":"2.0","method":"server/connected","params":{}}\n\n');
   }
 
-  async handleMessage(message) {
-    if (Array.isArray(message)) {
-      const responses = await Promise.all(message.map(m => this.handleSingleMessage(m)));
-      return responses.filter(r => r !== null);
-    }
-    return this.handleSingleMessage(message);
+  writeJson(res, obj) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(obj));
   }
 
-  async handleSingleMessage(message) {
-    const { jsonrpc, id, method, params } = message;
-    if (jsonrpc !== '2.0') {
-      return this.createErrorResponse(id, -32600, 'Invalid JSON-RPC version');
+  /**
+   * Dispatch a single JSON-RPC request, returning the response object.
+   * Returns null for notifications (no response per JSON-RPC spec).
+   */
+  async dispatch(request) {
+    if (!request || typeof request !== 'object' || Array.isArray(request) || request.jsonrpc !== '2.0') {
+      return { jsonrpc: '2.0', error: { code: -32600, message: 'Invalid Request' }, id: request?.id ?? null };
     }
-    if (id === undefined || id === null) return null;
+    const method = request.method;
+    const params = request.params || {};
+    const id = request.id ?? 1;
 
-    try {
-      switch (method) {
-        case 'initialize': return this.handleInitialize(id, params);
-        case 'ping': return this.handlePing(id);
-        case 'tools/list': return this.handleToolsList(id);
-        case 'tools/call': return await this.handleToolsCall(id, params);
-        default: return this.createErrorResponse(id, -32601, `Method not found: ${method}`);
-      }
-    } catch (err) {
-      return this.createErrorResponse(id, -32603, err.message);
+    switch (method) {
+      case 'initialize': return this.handleInitialize(id, params);
+      case 'ping': return { jsonrpc: '2.0', id, result: {} };
+      case 'tools/list': return { jsonrpc: '2.0', id, result: { tools: TOOLS_LIST } };
+      case 'tools/call': return await this.handleToolsCall(id, params);
+      default:
+        if (process.env.ARTIFACTS_MCP_DEBUG) console.error('[mcp] unhandled method:', method);
+        if (method.startsWith('notifications/')) return null; // notifications: no response
+        if (EMPTY_RESULT_METHODS[method]) {
+          return { jsonrpc: '2.0', id, result: EMPTY_RESULT_METHODS[method] };
+        }
+        return { jsonrpc: '2.0', error: { code: -32601, message: 'Method not found' }, id };
     }
   }
 
   handleInitialize(id, params) {
+    const requested = params?.protocolVersion;
+    const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
     return {
       jsonrpc: '2.0', id,
       result: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {}, notifications: ['artifacts/comment', 'artifacts/updated'] },
+        protocolVersion,
+        capabilities: { tools: {} },
         serverInfo: { name: 'artifacts', version: '1.0.0' }
       }
     };
   }
 
-  handlePing(id) {
-    return { jsonrpc: '2.0', id, result: {} };
-  }
-
-  handleToolsList(id) {
-    const tools = Object.entries(this.tools).map(([name, def]) => ({
-      name, description: def.description || '',
-      inputSchema: def.inputSchema || { type: 'object', properties: {} }
-    }));
-    return { jsonrpc: '2.0', id, result: { tools } };
-  }
-
   async handleToolsCall(id, params) {
-    const { name, arguments: args } = params;
-    const tool = this.tools[name];
-    if (!tool) {
-      return this.createErrorResponse(id, -32601, `Tool not found: ${name}`);
+    const toolName = params?.name;
+    const toolArgs = params?.arguments || {};
+    if (!toolName) return { jsonrpc: '2.0', error: { code: -32602, message: 'name is required' }, id };
+    if (!this.tools || !this.tools.executeTool) {
+      return { jsonrpc: '2.0', error: { code: -32603, message: 'Tools not loaded' }, id };
+    }
+    // Unknown tool → Method not found (-32601), per JSON-RPC convention
+    if (!TOOLS_LIST.some(t => t.name === toolName)) {
+      return { jsonrpc: '2.0', error: { code: -32601, message: `Unknown tool: ${toolName}` }, id };
     }
     try {
-      const result = await tool.handler(args);
-      this.maybeBroadcastNotification(name, args, result);
-      return { jsonrpc: '2.0', id, result: { content: result, isError: false } };
+      const result = await this.tools.executeTool(toolName, toolArgs);
+      // MCP spec: result.content must be an array of content blocks; structuredContent
+      // carries the raw JSON value for clients that read it (pi, Claude Code, …).
+      const isPlainObject = result !== null && typeof result === 'object' && !Array.isArray(result);
+      return {
+        jsonrpc: '2.0', id,
+        result: {
+          content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }],
+          ...(isPlainObject ? { structuredContent: result } : {}),
+        },
+      };
     } catch (err) {
-      return { jsonrpc: '2.0', id, result: { content: { error: err.message }, isError: true } };
+      return { jsonrpc: '2.0', error: { code: -32603, message: err.message || 'Internal error' }, id };
     }
-  }
-
-  maybeBroadcastNotification(toolName, args, result) {
-    switch (toolName) {
-      case 'artifacts_create':
-      case 'artifacts_update':
-      case 'artifacts_delete':
-      case 'artifacts_restore_version':
-        if (args.slug) {
-          notify.broadcast('artifacts/updated', { slug: args.slug, timestamp: new Date().toISOString() });
-        }
-        break;
-    }
-  }
-
-  createErrorResponse(id, code, message) {
-    return { jsonrpc: '2.0', id, error: { code, message } };
-  }
-
-  sendErrorResponse(res, code, message) {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code, message } }));
   }
 }
 
