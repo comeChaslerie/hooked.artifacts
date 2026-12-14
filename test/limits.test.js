@@ -163,6 +163,7 @@ describe('Concurrent request bodies', () => {
       const refused = await pingUntil('alice', 429);
       assert.strictEqual(refused.status, 429);
       assert.strictEqual(refused.headers['retry-after'], '1');
+      assert.strictEqual(refused.headers.connection, 'close');
       assert.strictEqual((await ping('bob')).status, 200);
     } finally {
       for (const req of pending) req.destroy();
@@ -199,6 +200,7 @@ describe('Per-user rate limit', () => {
     assert.strictEqual(refused.status, 429);
     const retryAfter = Number(refused.headers['retry-after']);
     assert(retryAfter >= 1 && retryAfter <= 60, refused.headers['retry-after']);
+    assert.strictEqual(refused.headers.connection, 'close');
     assert.deepStrictEqual(refused.body, { error: 'Too many requests' });
   });
 

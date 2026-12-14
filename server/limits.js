@@ -131,13 +131,14 @@ export class BodyReader {
   }
 }
 
-// The connection is closed so that Node does not keep reading the rest of the body to reuse it.
+// Both refusals close the connection: otherwise Node keeps reading the rest of the body
+// to reuse it, and a flood of refused requests inflates the server's memory.
 function sendRequestBodyTooLarge(res, err) {
   res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
   res.end(JSON.stringify({ error: err.message }));
 }
 
 export function sendTooManyRequests(res, retryAfterSeconds) {
-  res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSeconds) });
+  res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSeconds), Connection: 'close' });
   res.end(JSON.stringify({ error: 'Too many requests' }));
 }

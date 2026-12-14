@@ -88,11 +88,11 @@ An authenticated account cannot flood the server:
 | Option | Default | Effect |
 |--------|---------|--------|
 | `--max-body-size <bytes>` | `10485760` (10 MiB) | Largest accepted request body. Above it, `413` and the connection is closed; the check uses `Content-Length` when present and the bytes actually received (chunked bodies). A client still sending a large body may see the connection reset instead of the `413`. |
-| `--rate-limit <n>` | `300` | Requests per user per minute. Above it, `429` with a `Retry-After` header (seconds). `0` disables it. |
+| `--rate-limit <n>` | `300` | Requests per user per minute. Above it, `429` with a `Retry-After` header (seconds), and the connection is closed. `0` disables it. |
 
 The rate limit counts per user, never per IP address: behind `tailscale serve` or a reverse proxy, every request comes from `127.0.0.1`. A JSON-RPC batch counts as many requests as it holds messages; opening an SSE stream counts as one. Requests without a valid token are not counted (they get a 404).
 
-Each user can have at most 4 request bodies being received at the same time; more get `429` with `Retry-After: 1`. Memory used by request bodies therefore stays below number of accounts × 4 × `--max-body-size`: on a small machine, lower `--max-body-size`.
+Each user can have at most 4 request bodies being received at the same time; more get `429` with `Retry-After: 1`, and their connection is closed so their body is not read. Memory used by request bodies therefore stays below number of accounts × 4 × `--max-body-size`: on a small machine, lower `--max-body-size`.
 
 ### Recipe: Tailscale
 
