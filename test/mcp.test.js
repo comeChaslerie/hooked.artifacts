@@ -124,5 +124,40 @@ describe('MCP', () => {
       assert(Array.isArray(response.body));
       assert(response.body.length === 2);
     });
+
+    it('should answer only the requests of a batch mixing requests and notifications', async () => {
+      const response = await mcpRequest(JSON.stringify([
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 7, method: 'ping' }
+      ]));
+      assert.strictEqual(response.status, 200);
+      assert.deepStrictEqual(response.body, [{ jsonrpc: '2.0', id: 7, result: {} }]);
+    });
+  });
+
+  // MCP clients send notifications/initialized right after initialize: a request left open hangs them.
+  describe('Notifications', () => {
+    // Aborting destroys the socket: a hanging request fails fast instead of also blocking server.stop().
+    const postNotifications = (body) => fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(1000)
+    });
+
+    it('should answer 202 Accepted with an empty body', async () => {
+      const response = await postNotifications({ jsonrpc: '2.0', method: 'notifications/initialized' });
+      assert.strictEqual(response.status, 202);
+      assert.strictEqual(await response.text(), '');
+    });
+
+    it('should answer 202 Accepted to a batch of notifications only', async () => {
+      const response = await postNotifications([
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }
+      ]);
+      assert.strictEqual(response.status, 202);
+      assert.strictEqual(await response.text(), '');
+    });
   });
 });

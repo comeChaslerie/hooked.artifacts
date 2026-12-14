@@ -87,12 +87,21 @@ export class MCPServer {
           const resp = await this.dispatch(r);
           if (resp) responses.push(resp);
         }
-        this.writeJson(res, responses);
+        if (responses.length) this.writeJson(res, responses);
+        else this.writeAccepted(res);
         return;
       }
       const resp = await this.dispatch(request);
       if (resp) this.writeJson(res, resp);
+      else this.writeAccepted(res);
     });
+  }
+
+  // Notifications get no JSON-RPC response, but the HTTP request must still end:
+  // the MCP Streamable HTTP transport expects 202 Accepted with no body.
+  writeAccepted(res) {
+    res.writeHead(202);
+    res.end();
   }
 
   /**
