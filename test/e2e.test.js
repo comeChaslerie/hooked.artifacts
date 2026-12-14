@@ -1,14 +1,16 @@
 /**
- * End-to-end tests: `artifacts serve` runs as a separate process, and clients only know
- * what a real agent knows, the server.json written in ARTIFACTS_HOME.
+ * End-to-end tests: `artifacts user add` and `artifacts serve` run as separate processes,
+ * and clients only know what a real agent knows: the token printed once by the CLI and
+ * the endpoints of the server.json written in ARTIFACTS_HOME.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { connect } from 'node:net';
-import { createTempArtifactsHome, cleanupTempDir, waitFor, spawnCli, makeHttpRequest } from './utils.js';
+import { createTempArtifactsHome, cleanupTempDir, waitFor, spawnCli, makeHttpRequest, CLI_PATH } from './utils.js';
 
 const ALL_TOOLS = [
   'artifacts_create', 'artifacts_update', 'artifacts_get', 'artifacts_list',
@@ -19,9 +21,12 @@ describe('E2E: artifacts serve', () => {
   let home;
   let cli;
   let config;
+  let token;
 
   before(async () => {
     home = createTempArtifactsHome();
+    const added = execFileSync(process.execPath, [CLI_PATH, 'user', 'add', 'e2e', '--artifacts-home', home], { encoding: 'utf-8' });
+    token = added.match(/art_[A-Za-z0-9_-]{43}/)[0];
     cli = spawnCli(['serve', '--port', '0', '--artifacts-home', home]);
     const configPath = join(home, 'server.json');
     const ready = await waitFor(() => (config = JSON.parse(readFileSync(configPath, 'utf-8'))));
@@ -36,7 +41,7 @@ describe('E2E: artifacts serve', () => {
 
   const api = (path, { method = 'GET', body } = {}) => makeHttpRequest(`${config.endpoint}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': config.token },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body
   });
 
@@ -44,7 +49,7 @@ describe('E2E: artifacts serve', () => {
   const rpc = async (method, params) => {
     const response = await makeHttpRequest(config.mcpEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': config.token },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: { jsonrpc: '2.0', id: ++rpcId, method, params }
     });
     assert.strictEqual(response.status, 200);
@@ -159,7 +164,7 @@ describe('E2E: artifacts serve', () => {
       for (const { method, path, body, streams } of routes) {
         if (streams) continue;
         const response = await makeHttpRequest(`${config.endpoint}${path}`, {
-          method, body, headers: { 'X-Artifacts-Token': config.token }
+          method, body, headers: { Authorization: `Bearer ${token}` }
         });
         assert(response.status < 300, `${method} ${path} -> ${response.status}`);
       }
@@ -167,17 +172,23 @@ describe('E2E: artifacts serve', () => {
 
     const rejectedCredentials = [
       { label: 'no token', headers: {} },
-      { label: 'a wrong token', headers: { 'X-Artifacts-Token': 'wrong-token' } },
-      { label: 'a foreign Host', headers: { Host: 'example.com' }, withToken: true },
-      { label: 'a Host that only starts with localhost', headers: { Host: 'localhost.example.com' }, withToken: true }
+      { label: 'a wrong token', headers: { Authorization: 'Bearer wrong-token' } },
+      { label: 'the former X-Artifacts-Token header', headers: {}, withTokenIn: 'X-Artifacts-Token' },
+      { label: 'a foreign Host', headers: { Host: 'example.com' }, withTokenIn: 'Authorization' },
+      { label: 'a Host that only starts with localhost', headers: { Host: 'localhost.example.com' }, withTokenIn: 'Authorization' }
     ];
 
-    for (const { label, headers, withToken } of rejectedCredentials) {
+    const tokenHeader = (name) => {
+      if (name === 'Authorization') return { Authorization: `Bearer ${token}` };
+      return name ? { [name]: token } : {};
+    };
+
+    for (const { label, headers, withTokenIn } of rejectedCredentials) {
       it(`answers 404 Not Found everywhere with ${label}`, async () => {
         for (const { method, path, body } of routes) {
           const response = await makeHttpRequest(`${config.endpoint}${path}`, {
             method, body,
-            headers: { ...headers, ...(withToken ? { 'X-Artifacts-Token': config.token } : {}) }
+            headers: { ...headers, ...tokenHeader(withTokenIn) }
           });
           assert.strictEqual(response.status, 404, `${method} ${path}`);
           assert.strictEqual(response.text, 'Not Found', `${method} ${path}`);
@@ -189,14 +200,29 @@ describe('E2E: artifacts serve', () => {
     // request without one before our handler runs: only HTTP/1.0 reaches the app check.
     it('answers 404 everywhere to an HTTP/1.0 request without Host', async () => {
       for (const { method, path } of routes) {
-        const statusLine = await sendWithoutHost(config.endpoint, method, path, config.token);
+        const statusLine = await sendWithoutHost(config.endpoint, method, path, token);
         assert.strictEqual(statusLine, 'HTTP/1.1 404 Not Found', `${method} ${path}`);
       }
     });
 
+    it('answers 404 to an invalid absolute-form target, and keeps serving', async () => {
+      const { hostname, port } = new URL(config.endpoint);
+      const statusLine = await new Promise((resolve, reject) => {
+        let received = '';
+        const socket = connect(Number(port), hostname, () => {
+          socket.write(`GET http://[x/api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`);
+        });
+        socket.on('data', (chunk) => { received += chunk; });
+        socket.on('end', () => resolve(received.split('\r\n')[0]));
+        socket.on('error', reject);
+      });
+      assert.strictEqual(statusLine, 'HTTP/1.1 404 Not Found');
+      assert.strictEqual((await api('/api/health')).status, 200);
+    });
+
     it('has no side effect when a request is rejected', async () => {
       const [{ slug }] = (await api('/api/artifacts')).body;
-      const wrongToken = { 'Content-Type': 'application/json', 'X-Artifacts-Token': 'wrong-token' };
+      const wrongToken = { 'Content-Type': 'application/json', Authorization: 'Bearer wrong-token' };
 
       await makeHttpRequest(`${config.endpoint}/api/artifacts/${slug}/comments`, {
         method: 'POST', headers: wrongToken, body: { zone: 'z', comment: 'should not be stored' }
@@ -218,7 +244,7 @@ function sendWithoutHost(endpoint, method, path, token) {
   return new Promise((resolve, reject) => {
     let received = '';
     const socket = connect(Number(port), hostname, () => {
-      socket.write(`${method} ${path} HTTP/1.0\r\nX-Artifacts-Token: ${token}\r\nContent-Length: 0\r\n\r\n`);
+      socket.write(`${method} ${path} HTTP/1.0\r\nAuthorization: Bearer ${token}\r\nContent-Length: 0\r\n\r\n`);
     });
     socket.on('data', (chunk) => { received += chunk; });
     socket.on('end', () => resolve(received.split('\r\n')[0]));

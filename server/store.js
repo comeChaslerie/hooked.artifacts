@@ -1,11 +1,10 @@
 /**
  * Artifact storage module
- * Manages artifacts in ~/.artifacts/ with versioning
+ * Manages the artifacts of one directory (a user's directory, ARTIFACTS_HOME/users/<name>) with versioning
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync, copyFileSync } from 'node:fs';
-import { join, dirname, basename, extname } from 'node:path';
-import { getArtifactsHome } from './auth.js';
+import { join, extname } from 'node:path';
 
 const TYPE_EXTENSIONS = {
   html: ['.html'],
@@ -23,6 +22,12 @@ for (const [type, exts] of Object.entries(TYPE_EXTENSIONS)) {
 
 const INDEX_FILE = 'index.json';
 const VERSIONS_DIR = '.versions';
+
+// Rebuilt from its parts rather than stored in index.json, so that moving
+// ARTIFACTS_HOME does not break restoreVersion.
+function getVersionPath(artifactsHome, slug, version, ext) {
+  return join(artifactsHome, VERSIONS_DIR, slug, `v${version}${ext}`);
+}
 
 export function initStorage(artifactsHome) {
   if (!existsSync(artifactsHome)) {
@@ -66,7 +71,8 @@ export function writeIndex(artifactsHome, index) {
 }
 
 export function getArtifactMetadata(artifactsHome, slug) {
-  return readIndex(artifactsHome)[slug] || null;
+  const index = readIndex(artifactsHome);
+  return Object.hasOwn(index, slug) ? index[slug] : null;
 }
 
 export function createArtifact(artifactsHome, name, type, content) {
@@ -110,7 +116,7 @@ export function updateArtifact(artifactsHome, slug, content) {
   if (!existsSync(versionPath)) {
     mkdirSync(versionPath, { recursive: true, mode: 0o700 });
   }
-  const archivedPath = join(versionPath, `v${versionNum}${metadata.ext}`);
+  const archivedPath = getVersionPath(artifactsHome, slug, versionNum, metadata.ext);
   if (existsSync(path)) {
     copyFileSync(path, archivedPath);
   }
@@ -120,7 +126,7 @@ export function updateArtifact(artifactsHome, slug, content) {
     writeFileSync(path, content, 'utf-8');
   }
   metadata.updatedAt = now;
-  metadata.versions.push({ version: versionNum, timestamp: now, path: archivedPath });
+  metadata.versions.push({ version: versionNum, timestamp: now });
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);
@@ -175,12 +181,12 @@ export function restoreVersion(artifactsHome, slug, version) {
   const newVersionNum = metadata.versions.length + 1;
   const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
   if (!existsSync(versionPath)) mkdirSync(versionPath, { recursive: true, mode: 0o700 });
-  const archivePath = join(versionPath, `v${newVersionNum}${metadata.ext}`);
+  const archivePath = getVersionPath(artifactsHome, slug, newVersionNum, metadata.ext);
   if (existsSync(path)) copyFileSync(path, archivePath);
-  copyFileSync(versionInfo.path, path);
+  copyFileSync(getVersionPath(artifactsHome, slug, versionInfo.version, metadata.ext), path);
   const now = new Date().toISOString();
   metadata.updatedAt = now;
-  metadata.versions.push({ version: newVersionNum, timestamp: now, path: archivePath });
+  metadata.versions.push({ version: newVersionNum, timestamp: now });
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);

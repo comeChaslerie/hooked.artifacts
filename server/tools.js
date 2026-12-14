@@ -5,7 +5,11 @@
 import * as store from './store.js';
 import { notify } from './notify.js';
 
-export function createTools(artifactsHome) {
+/**
+ * Tools bound to one user: artifactsHome is that user's directory, and
+ * notifications only reach that user's SSE streams.
+ */
+export function createTools(artifactsHome, username) {
   const tools = {
     artifacts_create: {
       description: 'Create a new artifact',
@@ -34,7 +38,7 @@ export function createTools(artifactsHome) {
       handler: async (params) => {
         const { slug, content } = params;
         const result = store.updateArtifact(artifactsHome, slug, content);
-        notify.broadcast('artifacts/updated', { slug, timestamp: new Date().toISOString() });
+        notify.notifyUpdated(username, slug);
         return { slug: result.slug, version: result.version };
       }
     },
@@ -66,7 +70,7 @@ export function createTools(artifactsHome) {
       },
       handler: async (params) => {
         store.deleteArtifact(artifactsHome, params.slug);
-        notify.broadcast('artifacts/updated', { slug: params.slug, timestamp: new Date().toISOString() });
+        notify.notifyUpdated(username, params.slug);
         return { slug: params.slug, deleted: true };
       }
     },
@@ -104,7 +108,7 @@ export function createTools(artifactsHome) {
       },
       handler: async (params) => {
         const result = store.restoreVersion(artifactsHome, params.slug, params.version);
-        notify.broadcast('artifacts/updated', { slug: params.slug, timestamp: new Date().toISOString() });
+        notify.notifyUpdated(username, params.slug);
         return { slug: result.slug, version: result.version, restoredAt: result.restoredAt };
       }
     }

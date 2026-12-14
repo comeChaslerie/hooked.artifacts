@@ -5,11 +5,18 @@
 
 import { createServer } from 'node:http';
 import { URL } from 'node:url';
-import { generateToken, validateRequest, writeServerConfig, getArtifactsHome, isValidHost } from './auth.js';
-import { initStorage, createArtifact, updateArtifact, getArtifact, getArtifactRaw, listArtifacts, deleteArtifact, listVersions, restoreVersion, addComment, getComments } from './store.js';
+import { mkdirSync } from 'node:fs';
+import {
+  DEFAULT_LISTEN_HOST, getArtifactsHome, buildAllowedHosts, isAllowedHost, getBearerToken, getLocalEndpoint, writeServerConfig
+} from './auth.js';
+import { getArtifact, getArtifactRaw, listArtifacts, listVersions, addComment, getComments } from './store.js';
+import { findUserByToken, findUserByTokenSha256, getUserHome } from './users.js';
 import { MCPServer } from './mcp.js';
 import createTools from './tools.js';
 import { notify } from './notify.js';
+import {
+  BodyReader, DEFAULT_MAX_BODY_SIZE, DEFAULT_RATE_LIMIT, RateLimiter, sendTooManyRequests
+} from './limits.js';
 
 /**
  * Artifacts Server
@@ -17,26 +24,28 @@ import { notify } from './notify.js';
 export class ArtifactsServer {
   constructor(options = {}) {
     this.port = options.port || 0;
-    this.token = options.token || generateToken();
+    this.host = options.host || DEFAULT_LISTEN_HOST;
+    this.allowedHosts = buildAllowedHosts(this.host, options.allowedHosts);
     this.artifactsHome = getArtifactsHome(options.artifactsHome);
+    this.bodyReader = new BodyReader({ maxBodySize: options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE });
+    this.rateLimiter = new RateLimiter({ limit: options.rateLimit ?? DEFAULT_RATE_LIMIT });
     this.server = null;
     this.mcpServer = null;
   }
 
   init() {
-    initStorage(this.artifactsHome);
-    const tools = createTools(this.artifactsHome);
-    this.mcpServer = new MCPServer(this.token, tools);
+    mkdirSync(this.artifactsHome, { recursive: true, mode: 0o700 });
+    this.mcpServer = new MCPServer({ bodyReader: this.bodyReader, rateLimiter: this.rateLimiter });
     this.server = createServer(this.handleRequest.bind(this));
     this.server.on('error', (err) => { console.error('Server error:', err.message); });
   }
 
   async start() {
     return new Promise((resolve, reject) => {
-      this.server.listen(this.port, '127.0.0.1', () => {
+      this.server.listen(this.port, this.host, () => {
         const address = this.server.address();
         this.port = address.port;
-        writeServerConfig(this.artifactsHome, this.port, this.token);
+        writeServerConfig(this.artifactsHome, this.getEndpoint());
         resolve(this.port);
       });
       this.server.on('error', reject);
@@ -53,34 +62,50 @@ export class ArtifactsServer {
     });
   }
 
+  getEndpoint() {
+    return getLocalEndpoint(this.host, this.port);
+  }
+
+  /**
+   * Resolves the user from the bearer token, and only from it: never from a tool
+   * argument, a URL parameter or another header. Returns null when unauthenticated.
+   */
+  authenticate(req) {
+    const user = findUserByToken(this.artifactsHome, getBearerToken(req));
+    if (!user) return null;
+    const userHome = getUserHome(this.artifactsHome, user.name);
+    return {
+      username: user.name,
+      userHome,
+      tools: createTools(userHome, user.name),
+      // Re-checked by long-lived SSE streams: false once the token is renewed or the account removed.
+      isAuthorized: () => findUserByTokenSha256(this.artifactsHome, user.tokenSha256)?.name === user.name
+    };
+  }
+
   handleRequest(req, res) {
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    // Never confirm the port is live: a rejected Host or token gets the same 404 as an unknown route.
+    if (!isAllowedHost(req.headers.host, this.allowedHosts)) return this.notFound(res);
+    const context = this.authenticate(req);
+    if (!context) return this.notFound(res);
+    // Keyed by user, not by IP: behind `tailscale serve` or a proxy every request comes from 127.0.0.1.
+    const rateLimit = this.rateLimiter.consume(context.username);
+    if (!rateLimit.allowed) return sendTooManyRequests(res, rateLimit.retryAfterSeconds);
+
+    // Fixed base: the Host header is only used for the allowlist check above.
+    let url;
+    try { url = new URL(req.url || '/', 'http://localhost'); } catch { return this.notFound(res); }
     const pathname = url.pathname;
-    const host = req.headers.host;
-
-    if (!isValidHost(host)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not Found');
-      return;
-    }
-
-    const token = req.headers['x-artifacts-token'];
-    if (!token || token !== this.token) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not Found');
-      return;
-    }
 
     try {
       if (pathname === '/mcp' && req.method === 'POST') {
-        this.mcpServer.handlePost(req, res);
+        this.mcpServer.handlePost(req, res, context);
       } else if (pathname === '/mcp' && req.method === 'GET') {
-        this.mcpServer.handleGet(req, res);
+        this.mcpServer.handleGet(req, res, context);
       } else if (pathname.startsWith('/api/')) {
-        this.handleApiRequest(req, res, url);
+        this.handleApiRequest(req, res, url, context);
       } else {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Not Found');
+        this.notFound(res);
       }
     } catch (err) {
       console.error('Request error:', err);
@@ -91,7 +116,12 @@ export class ArtifactsServer {
     }
   }
 
-  handleApiRequest(req, res, url) {
+  notFound(res) {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not Found');
+  }
+
+  handleApiRequest(req, res, url, { username, userHome }) {
     const pathname = url.pathname;
     const method = req.method;
 
@@ -103,7 +133,7 @@ export class ArtifactsServer {
 
     if (pathname === '/api/artifacts' && method === 'GET') {
       try {
-        const artifacts = listArtifacts(this.artifactsHome);
+        const artifacts = listArtifacts(userHome);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(artifacts));
       } catch (err) {
@@ -116,7 +146,7 @@ export class ArtifactsServer {
     const slugMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)$/);
     if (slugMatch && method === 'GET') {
       try {
-        const artifact = getArtifact(this.artifactsHome, slugMatch[1]);
+        const artifact = getArtifact(userHome, slugMatch[1]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(artifact));
       } catch (err) {
@@ -129,8 +159,8 @@ export class ArtifactsServer {
     const rawMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)\/raw$/);
     if (rawMatch && method === 'GET') {
       try {
-        const content = getArtifactRaw(this.artifactsHome, rawMatch[1]);
-        const metadata = getArtifact(this.artifactsHome, rawMatch[1]);
+        const content = getArtifactRaw(userHome, rawMatch[1]);
+        const metadata = getArtifact(userHome, rawMatch[1]);
         const contentType = this.getContentType(metadata.type, metadata.ext);
         res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': content.length });
         res.end(content);
@@ -143,26 +173,13 @@ export class ArtifactsServer {
 
     const commentsMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)\/comments$/);
     if (commentsMatch && method === 'POST') {
-      let body = '';
-      req.on('data', chunk => { body += chunk.toString(); });
-      req.on('end', () => {
-        try {
-          const { zone, comment } = JSON.parse(body);
-          const result = addComment(this.artifactsHome, commentsMatch[1], zone, comment);
-          notify.broadcast('artifacts/comment', { slug: commentsMatch[1], zone, comment, timestamp: new Date().toISOString() });
-          res.writeHead(201, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: err.message }));
-        }
-      });
+      this.handleAddComment(req, res, commentsMatch[1], { username, userHome });
       return;
     }
 
     if (commentsMatch && method === 'GET') {
       try {
-        const comments = getComments(this.artifactsHome, commentsMatch[1]);
+        const comments = getComments(userHome, commentsMatch[1]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ slug: commentsMatch[1], comments }));
       } catch (err) {
@@ -175,7 +192,7 @@ export class ArtifactsServer {
     const versionsMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)\/versions$/);
     if (versionsMatch && method === 'GET') {
       try {
-        const versions = listVersions(this.artifactsHome, versionsMatch[1]);
+        const versions = listVersions(userHome, versionsMatch[1]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ slug: versionsMatch[1], versions }));
       } catch (err) {
@@ -187,6 +204,21 @@ export class ArtifactsServer {
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found' }));
+  }
+
+  async handleAddComment(req, res, slug, { username, userHome }) {
+    const body = await this.bodyReader.readOrRespond(req, res, username);
+    if (body === null) return;
+    try {
+      const { zone, comment } = JSON.parse(body);
+      const result = addComment(userHome, slug, zone, comment);
+      notify.notifyComment(username, slug, zone, comment);
+      res.writeHead(201, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
   }
 
   getContentType(type, ext) {
@@ -208,12 +240,15 @@ export class ArtifactsServer {
   }
 
   getInfo() {
+    const endpoint = this.getEndpoint();
     return {
       port: this.port,
-      token: this.token,
+      host: this.host,
+      maxBodySize: this.bodyReader.maxBodySize,
+      rateLimit: this.rateLimiter.limit,
       artifactsHome: this.artifactsHome,
-      mcpEndpoint: `http://127.0.0.1:${this.port}/mcp`,
-      apiEndpoint: `http://127.0.0.1:${this.port}/api`
+      mcpEndpoint: `${endpoint}/mcp`,
+      apiEndpoint: `${endpoint}/api`
     };
   }
 }

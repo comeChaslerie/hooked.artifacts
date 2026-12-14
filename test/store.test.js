@@ -5,6 +5,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { ArtifactsServer } from '../server/index.js';
+import { addUser } from '../server/users.js';
+import { initStorage, getArtifactMetadata, createArtifact, listArtifacts } from '../server/store.js';
 import { createTempArtifactsHome, cleanupTempDir, makeHttpRequest as httpRequest } from './utils.js';
 
 describe('Storage', () => {
@@ -19,7 +21,7 @@ describe('Storage', () => {
     server = new ArtifactsServer({ port: 0, artifactsHome: tempDir });
     server.init();
     port = await server.start();
-    token = server.token;
+    token = addUser(tempDir, 'test');
   });
 
   after(async () => {
@@ -31,7 +33,7 @@ describe('Storage', () => {
   const request = (path, options = {}) => {
     return httpRequest(`http://127.0.0.1:${port}${path}`, {
       ...options,
-      headers: { 'X-Artifacts-Token': token, ...(options.headers || {}) }
+      headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) }
     });
   };
 
@@ -47,7 +49,7 @@ describe('Storage', () => {
     it('should create an artifact via MCP', async () => {
       const response = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
@@ -65,7 +67,7 @@ describe('Storage', () => {
     it('should handle slug collision', async () => {
       const r1 = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0', id: 1, method: 'tools/call',
           params: { name: 'artifacts_create', arguments: { name: 'coll-test', type: 'html', content: '<h1>1</h1>' } }
@@ -74,7 +76,7 @@ describe('Storage', () => {
       const s1 = r1.body.result.structuredContent.slug;
       const r2 = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0', id: 2, method: 'tools/call',
           params: { name: 'artifacts_create', arguments: { name: 'coll-test', type: 'html', content: '<h1>2</h1>' } }
@@ -98,7 +100,7 @@ describe('Storage', () => {
     it('should get artifact by slug', async () => {
       const cr = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0', id: 1, method: 'tools/call',
           params: { name: 'artifacts_create', arguments: { name: 'GetTest', type: 'markdown', content: '# Test' } }
@@ -117,7 +119,7 @@ describe('Storage', () => {
     it('should get raw artifact content', async () => {
       const cr = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0', id: 1, method: 'tools/call',
           params: { name: 'artifacts_create', arguments: { name: 'RawTest', type: 'html', content: '<h1>Raw</h1>' } }
@@ -134,7 +136,7 @@ describe('Storage', () => {
     it('should add and get comments', async () => {
       const cr = await httpRequest(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0', id: 1, method: 'tools/call',
           params: { name: 'artifacts_create', arguments: { name: 'CommentTest', type: 'html', content: '<h1>C</h1>' } }
@@ -152,5 +154,27 @@ describe('Storage', () => {
       assert(cg.body.comments.length >= 1);
       assert.strictEqual(cg.body.comments[0].comment, 'Test comment');
     });
+  });
+});
+
+describe('Storage: inherited Object properties', () => {
+  let home;
+
+  before(() => {
+    home = createTempArtifactsHome();
+    initStorage(home);
+  });
+
+  after(() => { cleanupTempDir(home); });
+
+  it('does not take an Object.prototype property for an artifact', () => {
+    assert.strictEqual(getArtifactMetadata(home, '__proto__'), null);
+    assert.strictEqual(getArtifactMetadata(home, 'constructor'), null);
+  });
+
+  it('stores an artifact named __proto__ under another slug', () => {
+    const { slug } = createArtifact(home, '__proto__', 'markdown', 'x');
+    assert.strictEqual(slug, '__proto__-2');
+    assert(listArtifacts(home).some(a => a.slug === slug));
   });
 });
