@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    # Linux only: on Windows, SIGTERM kills the process without running the shutdown
+    # handler, so the CLI test expecting exit code 0 cannot pass there.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22 is the minimum declared in package.json engines; lts/* tracks the current LTS.
+        node: ['22', '24', 'lts/*']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      - name: Check syntax
+        run: git ls-files -z '*.js' | xargs -0 -n1 node --check
+      - name: Test
+        run: npm test

@@ -8,6 +8,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+
+const CLI_PATH = fileURLToPath(new URL('../bin/artifacts.js', import.meta.url));
 
 export function createTempArtifactsHome() {
   const tempDir = join(tmpdir(), `artifacts-test-${randomBytes(8).toString('hex')}`);
@@ -72,6 +77,15 @@ export function makeHttpRequest(url, options = {}) {
     }
     req.end();
   });
+}
+
+// Starts the CLI as a user would. `exited` is created right away so an early exit is never missed.
+export function spawnCli(args, env = {}) {
+  const child = spawn(process.execPath, [CLI_PATH, ...args], { env: { ...process.env, ...env } });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  return { child, output: () => output, exited: once(child, 'exit') };
 }
 
 export default { createTempArtifactsHome, cleanupTempDir, generateTestToken, waitFor, httpRequest: makeHttpRequest };
