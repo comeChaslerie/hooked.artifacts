@@ -4,9 +4,8 @@
  */
 
 import { createServerAsync } from '../server/index.js';
-import { generateToken, getArtifactsHome } from '../server/auth.js';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { parseArgs as parseCliArgs } from 'node:util';
 
 const args = process.argv.slice(2);
 const command = args[0];
@@ -24,22 +23,14 @@ switch (command) {
 }
 
 async function runServe(args) {
-  const options = parseArgs(args);
-  const token = options.token || generateToken();
+  const options = parseServeArgs(args);
   try {
-    const server = new (await import('../server/index.js')).ArtifactsServer({
-      port: options.port,
-      token,
-      artifactsHome: options.artifactsHome
-    });
-    server.init();
-    const port = await server.start();
-    console.log(`\nArtifacts server started on http://127.0.0.1:${port}`);
-    console.log(`Token: ${token}`);
-    console.log(`MCP endpoint: http://127.0.0.1:${port}/mcp`);
-    console.log(`API endpoint: http://127.0.0.1:${port}/api`);
+    const server = await createServerAsync(options);
+    console.log(`\nArtifacts server started on http://127.0.0.1:${server.port}`);
+    console.log(`Token: ${server.token}`);
+    console.log(`MCP endpoint: http://127.0.0.1:${server.port}/mcp`);
+    console.log(`API endpoint: http://127.0.0.1:${server.port}/api`);
     console.log('\nPress Ctrl+C to stop\n');
-    process.artifactsServer = server;
     process.on('SIGINT', async () => { console.log('\nStopping...'); await server.stop(); process.exit(0); });
     process.on('SIGTERM', async () => { console.log('\nStopping...'); await server.stop(); process.exit(0); });
   } catch (err) {
@@ -48,22 +39,40 @@ async function runServe(args) {
   }
 }
 
-function parseArgs(args) {
-  const options = {};
-  let i = 0;
-  while (i < args.length) {
-    switch (args[i]) {
-      case '--port': options.port = parseInt(args[++i], 10); break;
-      case '--artifacts-home': options.artifactsHome = args[++i]; break;
-      case '--token': options.token = args[++i]; break;
-      default:
-        const port = parseInt(args[i], 10);
-        if (!isNaN(port)) { options.port = port; i++; }
-        else { console.error(`Unknown option: ${args[i]}`); printUsage(); process.exit(1); }
-    }
-    i++;
+function parseServeArgs(args) {
+  let values, positionals;
+  try {
+    ({ values, positionals } = parseCliArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        port: { type: 'string' },
+        token: { type: 'string' },
+        'artifacts-home': { type: 'string' }
+      }
+    }));
+  } catch (err) {
+    exitWithUsage(err.message);
   }
-  return options;
+  if (positionals.length > 1) exitWithUsage(`Unexpected argument: ${positionals[1]}`);
+  const rawPort = values.port ?? positionals[0];
+  return {
+    port: rawPort === undefined ? undefined : parsePort(rawPort),
+    token: values.token,
+    artifactsHome: values['artifacts-home']
+  };
+}
+
+function parsePort(value) {
+  const port = Number(value);
+  if (!/^\d+$/.test(value) || port > 65535) exitWithUsage(`Invalid port: ${value}`);
+  return port;
+}
+
+function exitWithUsage(message) {
+  console.error(message);
+  printUsage();
+  process.exit(1);
 }
 
 function printUsage() {
