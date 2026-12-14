@@ -4,8 +4,10 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { ArtifactsServer } from '../server/index.js';
-import { createTempArtifactsHome, cleanupTempDir, makeHttpRequest as httpRequest } from './utils.js';
+import { createTempArtifactsHome, cleanupTempDir, waitFor, makeHttpRequest as httpRequest } from './utils.js';
 
 describe('Authentication', () => {
   let server;
@@ -84,17 +86,57 @@ describe('Authentication', () => {
 });
 
 describe('CLI', () => {
+  let cliHome;
+
+  before(() => {
+    cliHome = createTempArtifactsHome();
+  });
+
+  after(() => {
+    cleanupTempDir(cliHome);
+  });
+
+  // Never throws: resolves with the exit code, even when the CLI fails or runs past the timeout.
+  const runCli = (args) => new Promise((resolve) => {
+    execFile(process.execPath, ['bin/artifacts.js', ...args], {
+      timeout: 5000,
+      env: { ...process.env, ARTIFACTS_HOME: cliHome }
+    }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+  });
+
   it('should not have ui command', async () => {
-    const { exec } = await import('node:child_process');
-    const { promisify } = await import('node:util');
-    const execAsync = promisify(exec);
-    
-    try {
-      await execAsync('node bin/artifacts.js ui');
-      assert.fail('UI command should not exist');
-    } catch (err) {
-      assert(err.code === 1);
-      assert(err.stdout.includes('Usage:') || err.stderr.includes('Usage:'));
-    }
+    const { code, stdout, stderr } = await runCli(['ui']);
+    assert.strictEqual(code, 1);
+    assert(stdout.includes('Usage:') || stderr.includes('Usage:'));
+  });
+
+  it('should reject a non-numeric port', async () => {
+    const { code, stderr } = await runCli(['serve', '--artifacts-home', cliHome, '--port', 'abc']);
+    assert.strictEqual(code, 1);
+    assert(stderr.includes('Invalid port: abc'), stderr);
+  });
+
+  it('should reject --port without a value', async () => {
+    const { code, stderr } = await runCli(['serve', '--artifacts-home', cliHome, '--port']);
+    assert.strictEqual(code, 1);
+    assert(stderr.includes('--port'), stderr);
+  });
+
+  it('should accept a positional port followed by options, and stop on SIGTERM', async () => {
+    const child = spawn(process.execPath, ['bin/artifacts.js', 'serve', '0', '--token', 'cli-test-token', '--artifacts-home', cliHome], {
+      env: { ...process.env, ARTIFACTS_HOME: cliHome }
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    const exited = once(child, 'exit');
+
+    const started = await waitFor(() => output.includes('Press Ctrl+C'));
+    child.kill('SIGTERM');
+    const [code] = await exited;
+
+    assert(started, output);
+    assert(output.includes('Token: cli-test-token'), output);
+    assert.strictEqual(code, 0);
   });
 });
