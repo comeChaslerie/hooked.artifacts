@@ -4,10 +4,9 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { execFile } from 'node:child_process';
 import { ArtifactsServer } from '../server/index.js';
-import { createTempArtifactsHome, cleanupTempDir, waitFor, makeHttpRequest as httpRequest } from './utils.js';
+import { createTempArtifactsHome, cleanupTempDir, waitFor, spawnCli, makeHttpRequest as httpRequest } from './utils.js';
 
 describe('Authentication', () => {
   let server;
@@ -123,20 +122,17 @@ describe('CLI', () => {
   });
 
   it('should accept a positional port followed by options, and stop on SIGTERM', async () => {
-    const child = spawn(process.execPath, ['bin/artifacts.js', 'serve', '0', '--token', 'cli-test-token', '--artifacts-home', cliHome], {
-      env: { ...process.env, ARTIFACTS_HOME: cliHome }
-    });
-    let output = '';
-    child.stdout.on('data', (chunk) => { output += chunk; });
-    child.stderr.on('data', (chunk) => { output += chunk; });
-    const exited = once(child, 'exit');
+    const { child, output, exited } = spawnCli(
+      ['serve', '0', '--token', 'cli-test-token', '--artifacts-home', cliHome],
+      { ARTIFACTS_HOME: cliHome }
+    );
 
-    const started = await waitFor(() => output.includes('Press Ctrl+C'));
+    const started = await waitFor(() => output().includes('Press Ctrl+C'));
     child.kill('SIGTERM');
     const [code] = await exited;
 
-    assert(started, output);
-    assert(output.includes('Token: cli-test-token'), output);
+    assert(started, output());
+    assert(output().includes('Token: cli-test-token'), output());
     assert.strictEqual(code, 0);
   });
 });
