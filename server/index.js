@@ -11,8 +11,6 @@ import { MCPServer } from './mcp.js';
 import createTools from './tools.js';
 import { notify } from './notify.js';
 
-const DEFAULT_PORT = 4789;
-
 /**
  * Artifacts Server
  */
@@ -27,7 +25,6 @@ export class ArtifactsServer {
 
   init() {
     initStorage(this.artifactsHome);
-    writeServerConfig(this.artifactsHome, this.port || DEFAULT_PORT, this.token);
     const tools = createTools(this.artifactsHome);
     this.mcpServer = new MCPServer(this.token, tools);
     this.server = createServer(this.handleRequest.bind(this));
@@ -49,7 +46,9 @@ export class ArtifactsServer {
   async stop() {
     return new Promise((resolve) => {
       if (this.server) {
-        this.server.close(() => { notify.closeAll(); resolve(); });
+        // SSE streams never end on their own: close them first, or server.close() waits forever.
+        notify.closeAll();
+        this.server.close(() => resolve());
       } else { resolve(); }
     });
   }
