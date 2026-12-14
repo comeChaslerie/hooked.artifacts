@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
-const CLI_PATH = fileURLToPath(new URL('../bin/artifacts.js', import.meta.url));
+export const CLI_PATH = fileURLToPath(new URL('../bin/artifacts.js', import.meta.url));
 
 export function createTempArtifactsHome() {
   const tempDir = join(tmpdir(), `artifacts-test-${randomBytes(8).toString('hex')}`);
@@ -24,11 +24,6 @@ export function cleanupTempDir(path) {
   if (existsSync(path)) {
     rmSync(path, { recursive: true, force: true });
   }
-}
-
-export function generateTestToken() {
-  const bytes = randomBytes(32);
-  return bytes.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 export async function waitFor(condition, timeout = 5000) {
@@ -88,4 +83,4 @@ export function spawnCli(args, env = {}) {
   return { child, output: () => output, exited: once(child, 'exit') };
 }
 
-export default { createTempArtifactsHome, cleanupTempDir, generateTestToken, waitFor, httpRequest: makeHttpRequest };
+export default { createTempArtifactsHome, cleanupTempDir, waitFor, httpRequest: makeHttpRequest };

@@ -5,6 +5,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { ArtifactsServer } from '../server/index.js';
+import { addUser } from '../server/users.js';
 import { createTempArtifactsHome, cleanupTempDir, makeHttpRequest as httpRequest } from './utils.js';
 
 describe('MCP', () => {
@@ -19,7 +20,7 @@ describe('MCP', () => {
     server = new ArtifactsServer({ port: 0, artifactsHome: tempDir });
     server.init();
     port = await server.start();
-    token = server.token;
+    token = addUser(tempDir, 'test');
   });
 
   after(async () => {
@@ -31,7 +32,7 @@ describe('MCP', () => {
   const mcpRequest = (body, headers = {}) => {
     return httpRequest(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token, ...headers },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...headers },
       body
     });
   };
@@ -104,6 +105,18 @@ describe('MCP', () => {
       assert.strictEqual(response.body.error.code, -32600);
     });
 
+    it('should answer Invalid Request to a request without a string method, and keep serving', async () => {
+      const missing = await mcpRequest(JSON.stringify({ jsonrpc: '2.0', id: 1 }));
+      assert.strictEqual(missing.body.error.code, -32600);
+      assert.strictEqual(missing.body.id, 1);
+
+      const notString = await mcpRequest(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 5 }));
+      assert.strictEqual(notString.body.error.code, -32600);
+
+      const ping = await mcpRequest(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }));
+      assert.deepStrictEqual(ping.body.result, {});
+    });
+
     it('should handle unknown method', async () => {
       const response = await mcpRequest(JSON.stringify({
         jsonrpc: '2.0', id: 1, method: 'unknown_method'
@@ -140,7 +153,7 @@ describe('MCP', () => {
     // Aborting destroys the socket: a hanging request fails fast instead of also blocking server.stop().
     const postNotifications = (body) => fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Artifacts-Token': token },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(1000)
     });
