@@ -81,6 +81,19 @@ The server has no TLS. Expose it only on a trusted network or through a VPN you 
 
 The `Host` header must be `127.0.0.1`, `localhost`, the `--host` address (unless it is `0.0.0.0` or `::`) or an `--allowed-host` name. Its port is ignored.
 
+### Limits
+
+An authenticated account cannot flood the server:
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `--max-body-size <bytes>` | `10485760` (10 MiB) | Largest accepted request body. Above it, `413` and the connection is closed; the check uses `Content-Length` when present and the bytes actually received (chunked bodies). A client still sending a large body may see the connection reset instead of the `413`. |
+| `--rate-limit <n>` | `300` | Requests per user per minute. Above it, `429` with a `Retry-After` header (seconds). `0` disables it. |
+
+The rate limit counts per user, never per IP address: behind `tailscale serve` or a reverse proxy, every request comes from `127.0.0.1`. A JSON-RPC batch counts as many requests as it holds messages; opening an SSE stream counts as one. Requests without a valid token are not counted (they get a 404).
+
+Each user can have at most 4 request bodies being received at the same time; more get `429` with `Retry-After: 1`. Memory used by request bodies therefore stays below number of accounts × 4 × `--max-body-size`: on a small machine, lower `--max-body-size`.
+
 ### Recipe: Tailscale
 
 Keep the server on the loopback address and let `tailscale serve` provide HTTPS to your tailnet only:
@@ -129,6 +142,7 @@ A `POST /mcp` that only carries JSON-RPC notifications (single or batch) gets `2
 - Only the SHA-256 of each token is stored, in `users.json` (mode 0600). The token itself is shown once, at creation or renewal.
 - Each user's data lives in its own directory. The user always comes from the token, never from a tool argument, a URL parameter or another header.
 - A missing, malformed or unknown token returns 404 (never 401/403, to avoid confirming the port is live)
+- Request bodies are capped (`--max-body-size`, 413) and each user is rate limited (`--rate-limit`, 429), see [Limits](#limits)
 - Invalid Host header returns 404. A missing Host header also returns 404 for HTTP/1.0; HTTP/1.1 requires it, so Node.js itself answers 400 before the server sees the request
 
 ## Storage
