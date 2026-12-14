@@ -52,12 +52,14 @@ The MCP server exposes the following tools via the `/mcp` endpoint:
 - `artifacts_list_versions`: List versions of an artifact
 - `artifacts_restore_version`: Restore a specific version
 
+A `POST /mcp` that only carries JSON-RPC notifications (single or batch) gets `202 Accepted` with an empty body.
+
 ## Security
 
 - All requests require `X-Artifacts-Token` header
 - `Host` header must be `127.0.0.1` or `localhost` (returns 404 otherwise)
 - Invalid or missing token returns 404 (never 401/403, to avoid confirming the port is live)
-- Missing Host header or invalid host returns 404
+- Invalid Host header returns 404. A missing Host header also returns 404 for HTTP/1.0; HTTP/1.1 requires it, so Node.js itself answers 400 before the server sees the request
 
 ## Storage
 
