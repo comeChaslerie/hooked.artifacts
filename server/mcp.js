@@ -6,6 +6,7 @@
  */
 
 import { notify } from './notify.js';
+import { sendTooManyRequests } from './limits.js';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -54,40 +55,51 @@ const TOOLS_LIST = [
  */
 export class MCPServer {
   /**
+   * @param {{ bodyReader: import('./limits.js').BodyReader, rateLimiter: import('./limits.js').RateLimiter }} limits
+   *   rateLimiter has already counted the HTTP request itself; a batch adds its other messages.
+   */
+  constructor({ bodyReader, rateLimiter }) {
+    this.bodyReader = bodyReader;
+    this.rateLimiter = rateLimiter;
+  }
+
+  /**
    * Handle POST /mcp - JSON-RPC request
    */
-  handlePost(req, res, context) {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', async () => {
+  async handlePost(req, res, context) {
+    const body = await this.bodyReader.readOrRespond(req, res, context.username);
+    if (body === null) return;
+    try {
+      let request;
       try {
-        let request;
-        try {
-          request = JSON.parse(body);
-        } catch {
-          this.writeJson(res, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null });
-          return;
-        }
-        // JSON-RPC batch: array of requests → array of responses (HTTP 200)
-        if (Array.isArray(request)) {
-          const responses = [];
-          for (const r of request) {
-            const resp = await this.dispatch(r, context);
-            if (resp) responses.push(resp);
-          }
-          if (responses.length) this.writeJson(res, responses);
-          else this.writeAccepted(res);
-          return;
-        }
-        const resp = await this.dispatch(request, context);
-        if (resp) this.writeJson(res, resp);
-        else this.writeAccepted(res);
-      } catch (err) {
-        // An unhandled rejection here would stop the process for every account.
-        console.error('MCP error:', err);
-        if (!res.headersSent) this.writeJson(res, { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null });
+        request = JSON.parse(body);
+      } catch {
+        this.writeJson(res, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null });
+        return;
       }
-    });
+      // JSON-RPC batch: array of requests → array of responses (HTTP 200)
+      if (Array.isArray(request)) {
+        if (request.length > 1) {
+          const rateLimit = this.rateLimiter.consume(context.username, request.length - 1);
+          if (!rateLimit.allowed) return sendTooManyRequests(res, rateLimit.retryAfterSeconds);
+        }
+        const responses = [];
+        for (const r of request) {
+          const resp = await this.dispatch(r, context);
+          if (resp) responses.push(resp);
+        }
+        if (responses.length) this.writeJson(res, responses);
+        else this.writeAccepted(res);
+        return;
+      }
+      const resp = await this.dispatch(request, context);
+      if (resp) this.writeJson(res, resp);
+      else this.writeAccepted(res);
+    } catch (err) {
+      // An unhandled rejection here would stop the process for every account.
+      console.error('MCP error:', err);
+      if (!res.headersSent) this.writeJson(res, { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null });
+    }
   }
 
   // Notifications get no JSON-RPC response, but the HTTP request must still end:

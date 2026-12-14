@@ -8,6 +8,7 @@ import { getArtifactsHome, isLoopbackAddress } from '../server/auth.js';
 import { addUser, listUsers, renewToken, removeUser, getUserHome } from '../server/users.js';
 import { listArtifacts } from '../server/store.js';
 import { readFileSync } from 'node:fs';
+import { constants } from 'node:buffer';
 import { parseArgs as parseCliArgs } from 'node:util';
 
 const args = process.argv.slice(2);
@@ -30,10 +31,12 @@ async function runServe(args) {
   const options = parseServeArgs(args);
   try {
     const server = await createServerAsync(options);
-    const { mcpEndpoint, apiEndpoint, artifactsHome, host } = server.getInfo();
+    const { mcpEndpoint, apiEndpoint, artifactsHome, host, maxBodySize, rateLimit } = server.getInfo();
     console.log(`\nArtifacts server listening on ${host}:${server.port}`);
     console.log(`MCP endpoint: ${mcpEndpoint}`);
     console.log(`API endpoint: ${apiEndpoint}`);
+    const rateLimitText = rateLimit === 0 ? 'no rate limit' : `${rateLimit} requests per minute per user`;
+    console.log(`Limits: ${rateLimitText}, request body up to ${maxBodySize} bytes`);
     const userCount = listUsers(artifactsHome).length;
     console.log(`Users: ${userCount}`);
     if (userCount === 0) {
@@ -56,6 +59,8 @@ function parseServeArgs(args) {
     port: { type: 'string' },
     host: { type: 'string' },
     'allowed-host': { type: 'string', multiple: true },
+    'max-body-size': { type: 'string' },
+    'rate-limit': { type: 'string' },
     'artifacts-home': { type: 'string' }
   });
   if (positionals.length > 1) exitWithUsage(`Unexpected argument: ${positionals[1]}`);
@@ -64,6 +69,8 @@ function parseServeArgs(args) {
     port: rawPort === undefined ? undefined : parsePort(rawPort),
     host: values.host,
     allowedHosts: values['allowed-host'],
+    maxBodySize: parseOptionalInteger(values['max-body-size'], '--max-body-size', 1, constants.MAX_STRING_LENGTH),
+    rateLimit: parseOptionalInteger(values['rate-limit'], '--rate-limit', 0),
     artifactsHome: values['artifacts-home']
   };
 }
@@ -132,6 +139,17 @@ function parsePort(value) {
   return port;
 }
 
+function parseOptionalInteger(value, option, min, max) {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  const tooLarge = max !== undefined && number > max;
+  if (!/^\d+$/.test(value) || number < min || !Number.isSafeInteger(number) || tooLarge) {
+    const expected = max === undefined ? `an integer >= ${min}` : `an integer between ${min} and ${max}`;
+    exitWithUsage(`Invalid ${option}: ${value} (expected ${expected})`);
+  }
+  return number;
+}
+
 function exitWithUsage(message) {
   console.error(message);
   printUsage();
@@ -151,6 +169,8 @@ Serve options:
   --port <port>             Port to listen on (default: random)
   --host <address>          Address to listen on (default: 127.0.0.1)
   --allowed-host <name>     Extra accepted Host header name (repeatable)
+  --max-body-size <bytes>   Max request body size, 413 above (default: 10485760, 10 MiB)
+  --rate-limit <n>          Max requests per user per minute, 429 above; 0 disables (default: 300)
 
 Common options:
   --artifacts-home <dir>    Override ARTIFACTS_HOME directory (default: ~/.artifacts)

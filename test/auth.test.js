@@ -6,6 +6,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { constants } from 'node:buffer';
 import { join } from 'node:path';
 import { ArtifactsServer } from '../server/index.js';
 import { addUser } from '../server/users.js';
@@ -223,6 +224,32 @@ describe('CLI', () => {
     const { code, stderr } = await runCli(['serve', '--artifacts-home', cliHome, '--port']);
     assert.strictEqual(code, 1);
     assert(stderr.includes('--port'), stderr);
+  });
+
+  for (const [option, value] of [['--rate-limit', '-1'], ['--rate-limit', 'abc'], ['--max-body-size', '0'], ['--max-body-size', '1.5']]) {
+    it(`should reject ${option} ${value}`, async () => {
+      const { code, stderr } = await runCli(['serve', '--artifacts-home', cliHome, `${option}=${value}`]);
+      assert.strictEqual(code, 1);
+      assert(stderr.includes(`Invalid ${option}: ${value}`), stderr);
+    });
+  }
+
+  it('should reject a --max-body-size too large to convert the body to a string', async () => {
+    const tooLarge = String(constants.MAX_STRING_LENGTH + 1);
+    const { code, stderr } = await runCli(['serve', '--artifacts-home', cliHome, '--max-body-size', tooLarge]);
+    assert.notStrictEqual(code, 0);
+    assert(stderr.includes('expected an integer between 1 and'), stderr);
+  });
+
+  it('should print the limits given at startup', async () => {
+    const { child, output, exited } = spawnCli([
+      'serve', '--port', '0', '--rate-limit', '0', '--max-body-size', '1024', '--artifacts-home', cliHome
+    ]);
+    const started = await waitFor(() => output().includes('Press Ctrl+C'));
+    child.kill('SIGTERM');
+    await exited;
+    assert(started, output());
+    assert(output().includes('Limits: no rate limit, request body up to 1024 bytes'), output());
   });
 
   it('should no longer accept --token', async () => {
