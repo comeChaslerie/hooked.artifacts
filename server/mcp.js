@@ -7,6 +7,7 @@
 
 import { notify } from './notify.js';
 import { sendTooManyRequests } from './limits.js';
+import { UPDATE_DESCRIPTION, UPDATE_INPUT_SCHEMA } from './tools.js';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -27,10 +28,7 @@ const TOOLS_LIST = [
       name: { type: 'string' }, type: { type: 'string', enum: ['html','markdown','svg','image'] },
       content: { type: 'string' }
     }, required: ['name','type','content'] }},
-  { name: 'artifacts_update', description: 'Update an artifact',
-    inputSchema: { type: 'object', properties: {
-      slug: { type: 'string' }, content: { type: 'string' }
-    }, required: ['slug','content'] }},
+  { name: 'artifacts_update', description: UPDATE_DESCRIPTION, inputSchema: UPDATE_INPUT_SCHEMA },
   { name: 'artifacts_get', description: 'Get artifact',
     inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] }},
   { name: 'artifacts_list', description: 'List all artifacts',

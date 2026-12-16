@@ -9,7 +9,11 @@ import { mkdirSync } from 'node:fs';
 import {
   DEFAULT_LISTEN_HOST, getArtifactsHome, buildAllowedHosts, isAllowedHost, getBearerToken, getLocalEndpoint, writeServerConfig
 } from './auth.js';
-import { getArtifact, getArtifactRaw, listArtifacts, listVersions, addComment, getComments } from './store.js';
+import {
+  getArtifact, getArtifactRaw, listArtifacts, listVersions, addComment, getComments,
+  getArtifactMetadata, currentVersion, updateArtifact, editArtifactText, restoreVersion, VersionConflictError
+} from './store.js';
+import { TextEditError } from './text-edits.js';
 import { findUserByToken, findUserByTokenSha256, getUserHome } from './users.js';
 import { MCPServer } from './mcp.js';
 import createTools from './tools.js';
@@ -144,6 +148,21 @@ export class ArtifactsServer {
     }
 
     const slugMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)$/);
+    if (slugMatch && method === 'PUT') {
+      this.handleUserEdit(req, res, slugMatch[1], { username, userHome }, ({ content, baseVersion }) => {
+        if (typeof content !== 'string') throw new Error('content must be a string');
+        updateArtifact(userHome, slugMatch[1], content, { by: 'user', baseVersion });
+      });
+      return;
+    }
+
+    if (slugMatch && method === 'PATCH') {
+      this.handleUserEdit(req, res, slugMatch[1], { username, userHome }, ({ edits, baseVersion }) => {
+        editArtifactText(userHome, slugMatch[1], edits, { by: 'user', baseVersion });
+      });
+      return;
+    }
+
     if (slugMatch && method === 'GET') {
       try {
         const artifact = getArtifact(userHome, slugMatch[1]);
@@ -189,6 +208,15 @@ export class ArtifactsServer {
       return;
     }
 
+    const restoreMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)\/restore$/);
+    if (restoreMatch && method === 'POST') {
+      this.handleUserEdit(req, res, restoreMatch[1], { username, userHome }, ({ version, baseVersion }) => {
+        if (!Number.isInteger(version)) throw new Error('version must be an integer');
+        restoreVersion(userHome, restoreMatch[1], version, { by: 'user', baseVersion });
+      });
+      return;
+    }
+
     const versionsMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)\/versions$/);
     if (versionsMatch && method === 'GET') {
       try {
@@ -219,6 +247,38 @@ export class ArtifactsServer {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: err.message }));
     }
+  }
+
+  /**
+   * A person's edit from a front end. `write(input)` applies it to the store; it throws a plain
+   * Error on invalid input. Every edit says which version it was made on (`baseVersion`), so
+   * that one made on a page the agent has since rewritten is refused instead of erasing the agent's work.
+   */
+  async handleUserEdit(req, res, slug, { username, userHome }, write) {
+    const body = await this.bodyReader.readOrRespond(req, res, username);
+    if (body === null) return;
+    let input;
+    try { input = JSON.parse(body); } catch { return this.sendJson(res, 400, { error: 'The body must be JSON' }); }
+    if (!Number.isInteger(input?.baseVersion)) {
+      return this.sendJson(res, 400, { error: 'baseVersion is required: the version the edit was made on' });
+    }
+    if (!getArtifactMetadata(userHome, slug)) return this.sendJson(res, 404, { error: `Artifact not found: ${slug}` });
+    // Nothing may escape: the caller does not await, and an unhandled rejection stops the server.
+    try {
+      write(input);
+      notify.notifyUpdated(username, slug, 'user');
+      const metadata = getArtifactMetadata(userHome, slug);
+      this.sendJson(res, 200, { slug, version: currentVersion(metadata), updatedAt: metadata.updatedAt });
+    } catch (err) {
+      if (err instanceof VersionConflictError) return this.sendJson(res, 409, { error: err.message, version: err.currentVersion });
+      if (err instanceof TextEditError) return this.sendJson(res, 422, { error: err.message, edit: err.edit, matches: err.matches });
+      this.sendJson(res, 400, { error: err.message });
+    }
+  }
+
+  sendJson(res, status, body) {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
   }
 
   getContentType(type, ext) {

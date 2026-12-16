@@ -1,0 +1,213 @@
+/**
+ * Edits from a front end over REST (PUT, PATCH, restore), and how agents learn about them
+ */
+
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
+import { EventEmitter } from 'node:events';
+import { ArtifactsServer } from '../server/index.js';
+import { addUser } from '../server/users.js';
+import { notify } from '../server/notify.js';
+import { createTempArtifactsHome, cleanupTempDir, makeHttpRequest } from './utils.js';
+
+describe('Edits over REST', () => {
+  let server;
+  let home;
+  let token;
+
+  before(async () => {
+    home = createTempArtifactsHome();
+    token = addUser(home, 'alice');
+    server = new ArtifactsServer({ port: 0, artifactsHome: home });
+    server.init();
+    await server.start();
+  });
+
+  after(async () => {
+    await server.stop();
+    cleanupTempDir(home);
+  });
+
+  const api = (path, { method = 'GET', body } = {}) => makeHttpRequest(`http://127.0.0.1:${server.port}${path}`, {
+    method, body, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+  });
+
+  // Resolves with the tool's structured result, or { error } when the call fails.
+  const callTool = async (name, args) => {
+    const response = await api('/mcp', {
+      method: 'POST', body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }
+    });
+    return response.body.error ? { error: response.body.error.message } : response.body.result.structuredContent;
+  };
+
+  const create = async (type, content) => (await callTool('artifacts_create', { name: `Doc ${type}`, type, content })).slug;
+  const contentOf = async (slug) => (await api(`/api/artifacts/${slug}/raw`)).text;
+
+  describe('PUT /api/artifacts/{slug}', () => {
+    it('replaces the content as the next version, written by the user', async () => {
+      const slug = await create('markdown', '# Draft');
+
+      const response = await api(`/api/artifacts/${slug}`, { method: 'PUT', body: { content: '# Final', baseVersion: 1 } });
+
+      assert.strictEqual(response.status, 200);
+      assert.deepStrictEqual(Object.keys(response.body).sort(), ['slug', 'updatedAt', 'version']);
+      assert.strictEqual(response.body.version, 2);
+      const artifact = (await api(`/api/artifacts/${slug}`)).body;
+      assert.strictEqual(artifact.content, '# Final');
+      assert.strictEqual(artifact.version, 2);
+      assert.strictEqual(artifact.updatedBy, 'user');
+      const { versions } = (await api(`/api/artifacts/${slug}/versions`)).body;
+      assert.deepStrictEqual(versions.map(({ version, by }) => ({ version, by })), [{ version: 1, by: 'agent' }]);
+    });
+
+    it('answers 409 with the current version when the edit was made on an older one', async () => {
+      const slug = await create('markdown', 'v1');
+      await callTool('artifacts_update', { slug, content: 'v2 by the agent' });
+
+      const response = await api(`/api/artifacts/${slug}`, { method: 'PUT', body: { content: 'v2 by the user', baseVersion: 1 } });
+
+      assert.strictEqual(response.status, 409);
+      assert.strictEqual(response.body.version, 2);
+      assert.strictEqual(await contentOf(slug), 'v2 by the agent');
+    });
+
+    for (const [label, body, status] of [
+      ['without baseVersion', { content: 'x' }, 400],
+      ['with a content that is not a string', { content: 42, baseVersion: 1 }, 400],
+      ['with a body that is not JSON', 'content=x', 400]
+    ]) {
+      it(`answers ${status} ${label}, and keeps the content`, async () => {
+        const slug = await create('markdown', 'kept');
+        const response = await api(`/api/artifacts/${slug}`, { method: 'PUT', body });
+        assert.strictEqual(response.status, status);
+        assert.strictEqual(await contentOf(slug), 'kept');
+      });
+    }
+
+    it('answers 404 to an unknown artifact', async () => {
+      const response = await api('/api/artifacts/missing', { method: 'PUT', body: { content: 'x', baseVersion: 1 } });
+      assert.strictEqual(response.status, 404);
+    });
+  });
+
+  describe('PATCH /api/artifacts/{slug}', () => {
+    it('edits the visible text of an HTML artifact and keeps its markup', async () => {
+      const slug = await create('html', '<h1 class="t">Q3 plan</h1><script>const q = "Q3";</script>');
+
+      const response = await api(`/api/artifacts/${slug}`, {
+        method: 'PATCH', body: { baseVersion: 1, edits: [{ oldText: 'Q3', newText: 'Q4 & beyond' }] }
+      });
+
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.body.version, 2);
+      assert.strictEqual(await contentOf(slug), '<h1 class="t">Q4 &amp; beyond plan</h1><script>const q = "Q3";</script>');
+    });
+
+    it('answers 422 with the failed edit when the text is not found, and creates no version', async () => {
+      const slug = await create('svg', '<svg><text>Label</text></svg>');
+
+      const response = await api(`/api/artifacts/${slug}`, {
+        method: 'PATCH', body: { baseVersion: 1, edits: [{ oldText: 'Label', newText: 'Name' }, { oldText: 'Missing', newText: 'x' }] }
+      });
+
+      assert.strictEqual(response.status, 422);
+      assert.deepStrictEqual({ edit: response.body.edit, matches: response.body.matches }, { edit: 1, matches: 0 });
+      assert.strictEqual(await contentOf(slug), '<svg><text>Label</text></svg>');
+      assert.deepStrictEqual((await api(`/api/artifacts/${slug}/versions`)).body.versions, []);
+    });
+
+    it('answers 409 to a stale baseVersion before looking at the edits', async () => {
+      const slug = await create('html', '<p>one</p>');
+      await callTool('artifacts_update', { slug, content: '<p>two</p>' });
+
+      const response = await api(`/api/artifacts/${slug}`, {
+        method: 'PATCH', body: { baseVersion: 1, edits: [{ oldText: 'one', newText: 'uno' }] }
+      });
+
+      assert.strictEqual(response.status, 409);
+      assert.strictEqual(response.body.version, 2);
+    });
+
+    it('answers 400 to a markdown artifact, whose source is its text: PUT replaces it', async () => {
+      const slug = await create('markdown', 'Hello');
+      const response = await api(`/api/artifacts/${slug}`, {
+        method: 'PATCH', body: { baseVersion: 1, edits: [{ oldText: 'Hello', newText: 'Hi' }] }
+      });
+      assert.strictEqual(response.status, 400);
+      assert.strictEqual(await contentOf(slug), 'Hello');
+    });
+  });
+
+  describe('POST /api/artifacts/{slug}/restore', () => {
+    it('restores a version as the next one, written by the user', async () => {
+      const slug = await create('markdown', 'v1');
+      await callTool('artifacts_update', { slug, content: 'v2' });
+
+      const response = await api(`/api/artifacts/${slug}/restore`, { method: 'POST', body: { version: 1, baseVersion: 2 } });
+
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.body.version, 3);
+      assert.strictEqual(await contentOf(slug), 'v1');
+      assert.strictEqual((await api(`/api/artifacts/${slug}`)).body.updatedBy, 'user');
+    });
+
+    it('answers 409 to a stale baseVersion and 400 to an unknown version', async () => {
+      const slug = await create('markdown', 'v1');
+      await callTool('artifacts_update', { slug, content: 'v2' });
+
+      assert.strictEqual((await api(`/api/artifacts/${slug}/restore`, { method: 'POST', body: { version: 1, baseVersion: 1 } })).status, 409);
+      assert.strictEqual((await api(`/api/artifacts/${slug}/restore`, { method: 'POST', body: { version: 9, baseVersion: 2 } })).status, 400);
+      assert.strictEqual(await contentOf(slug), 'v2');
+    });
+  });
+
+  it('notifies the account that the user updated the artifact', async () => {
+    const slug = await create('markdown', 'v1');
+    const received = [];
+    const client = notify.addClient({ write: (chunk) => received.push(JSON.parse(chunk.replace(/^data: /, ''))) }, new EventEmitter(), {
+      username: 'alice', isAuthorized: () => true
+    });
+    try {
+      await api(`/api/artifacts/${slug}`, { method: 'PUT', body: { content: 'v2', baseVersion: 1 } });
+    } finally {
+      notify.removeClient(client);
+    }
+    assert.deepStrictEqual(received.map(({ method, params }) => ({ method, slug: params.slug, by: params.by })),
+      [{ method: 'artifacts/updated', slug, by: 'user' }]);
+  });
+
+  describe('agents after a user edit', () => {
+    it('refuses artifacts_update without baseVersion, and says how to read the edit first', async () => {
+      const slug = await create('markdown', 'v1');
+      await api(`/api/artifacts/${slug}`, { method: 'PUT', body: { content: 'v2 by the user', baseVersion: 1 } });
+
+      const result = await callTool('artifacts_update', { slug, content: 'v2 by the agent' });
+
+      assert.match(result.error ?? '', /artifacts_get/);
+      assert.match(result.error, /baseVersion: 2/);
+      assert.strictEqual(await contentOf(slug), 'v2 by the user');
+    });
+
+    it('accepts artifacts_update with the version artifacts_get reported, then without baseVersion again', async () => {
+      const slug = await create('markdown', 'v1');
+      await api(`/api/artifacts/${slug}`, { method: 'PUT', body: { content: 'v2 by the user', baseVersion: 1 } });
+
+      const read = await callTool('artifacts_get', { slug });
+      assert.deepStrictEqual({ version: read.version, updatedBy: read.updatedBy }, { version: 2, updatedBy: 'user' });
+
+      assert.ifError((await callTool('artifacts_update', { slug, content: 'v3 merged', baseVersion: read.version })).error);
+      assert.ifError((await callTool('artifacts_update', { slug, content: 'v4' })).error);
+      assert.strictEqual(await contentOf(slug), 'v4');
+    });
+
+    it('refuses artifacts_update with a stale baseVersion, whoever wrote last', async () => {
+      const slug = await create('markdown', 'v1');
+      await callTool('artifacts_update', { slug, content: 'v2' });
+
+      const result = await callTool('artifacts_update', { slug, content: 'v3', baseVersion: 1 });
+
+      assert.match(result.error ?? '', /current version is 2/);
+      assert.strictEqual(await contentOf(slug), 'v2');
+    });
+  });
+});

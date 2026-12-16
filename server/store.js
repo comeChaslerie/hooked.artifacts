@@ -5,6 +5,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync, copyFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
+import { applyTextEdits } from './text-edits.js';
 
 const TYPE_EXTENSIONS = {
   html: ['.html'],
@@ -17,6 +18,15 @@ const EXT_TO_TYPE = {};
 for (const [type, exts] of Object.entries(TYPE_EXTENSIONS)) {
   for (const ext of exts) {
     EXT_TO_TYPE[ext] = type;
+  }
+}
+
+/** An edit was made on another version than the current one: someone else wrote in between. */
+export class VersionConflictError extends Error {
+  constructor(slug, baseVersion, currentVersion) {
+    super(`Version conflict on ${slug}: the edit was made on version ${baseVersion}, the current version is ${currentVersion}`);
+    this.name = 'VersionConflictError';
+    this.currentVersion = currentVersion;
   }
 }
 
@@ -75,6 +85,29 @@ export function getArtifactMetadata(artifactsHome, slug) {
   return Object.hasOwn(index, slug) ? index[slug] : null;
 }
 
+// The current content is version n + 1 once n previous contents were archived.
+export function currentVersion(metadata) {
+  return metadata.versions.length + 1;
+}
+
+// baseVersion undefined skips the check: agents that do not pass one keep overwriting freely.
+function checkBaseVersion(slug, metadata, baseVersion) {
+  if (baseVersion !== undefined && baseVersion !== currentVersion(metadata)) {
+    throw new VersionConflictError(slug, baseVersion, currentVersion(metadata));
+  }
+}
+
+// Archives the current content under its version number, recording who had written it.
+function archiveCurrentContent(artifactsHome, slug, metadata, timestamp) {
+  const versionNum = currentVersion(metadata);
+  const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
+  if (!existsSync(versionPath)) mkdirSync(versionPath, { recursive: true, mode: 0o700 });
+  const path = join(artifactsHome, `${slug}${metadata.ext}`);
+  if (existsSync(path)) copyFileSync(path, getVersionPath(artifactsHome, slug, versionNum, metadata.ext));
+  metadata.versions.push({ version: versionNum, timestamp, by: metadata.updatedBy ?? 'agent' });
+  return versionNum;
+}
+
 export function createArtifact(artifactsHome, name, type, content) {
   const slug = generateSlug(artifactsHome, name);
   const ext = getExtensionForType(type);
@@ -85,7 +118,7 @@ export function createArtifact(artifactsHome, name, type, content) {
     writeFileSync(path, content, 'utf-8');
   }
   const now = new Date().toISOString();
-  const metadata = { name, type, ext, slug, createdAt: now, updatedAt: now, versions: [] };
+  const metadata = { name, type, ext, slug, createdAt: now, updatedAt: now, updatedBy: 'agent', versions: [] };
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);
@@ -106,31 +139,43 @@ export function getTypeFromPath(path) {
   return getTypeFromExtension(extname(path).toLowerCase());
 }
 
-export function updateArtifact(artifactsHome, slug, content) {
+/**
+ * @param {{ by?: 'agent' | 'user', baseVersion?: number }} [options]
+ *   by: who writes the new content. baseVersion: the version the content was written from,
+ *   checked against the current one (VersionConflictError).
+ */
+export function updateArtifact(artifactsHome, slug, content, { by = 'agent', baseVersion } = {}) {
   const metadata = getArtifactMetadata(artifactsHome, slug);
   if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  checkBaseVersion(slug, metadata, baseVersion);
   const path = join(artifactsHome, `${slug}${metadata.ext}`);
   const now = new Date().toISOString();
-  const versionNum = metadata.versions.length + 1;
-  const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
-  if (!existsSync(versionPath)) {
-    mkdirSync(versionPath, { recursive: true, mode: 0o700 });
-  }
-  const archivedPath = getVersionPath(artifactsHome, slug, versionNum, metadata.ext);
-  if (existsSync(path)) {
-    copyFileSync(path, archivedPath);
-  }
+  const versionNum = archiveCurrentContent(artifactsHome, slug, metadata, now);
   if (Buffer.isBuffer(content)) {
     writeFileSync(path, content);
   } else {
     writeFileSync(path, content, 'utf-8');
   }
   metadata.updatedAt = now;
-  metadata.versions.push({ version: versionNum, timestamp: now });
+  metadata.updatedBy = by;
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);
   return { slug, version: versionNum, updatedAt: now };
+}
+
+/**
+ * Applies edits of the visible text (see text-edits.js) to an HTML or SVG artifact.
+ * @param {{ by?: 'agent' | 'user', baseVersion?: number }} [options]  as for updateArtifact
+ */
+export function editArtifactText(artifactsHome, slug, edits, { by = 'agent', baseVersion } = {}) {
+  const artifact = getArtifact(artifactsHome, slug);
+  // Checked before the edits: on a stale version, a mismatch would hide the real cause.
+  checkBaseVersion(slug, artifact, baseVersion);
+  if (artifact.type !== 'html' && artifact.type !== 'svg') {
+    throw new Error(`Text edits apply to html and svg artifacts, not ${artifact.type}: replace the whole content instead`);
+  }
+  return updateArtifact(artifactsHome, slug, applyTextEdits(artifact.content, edits), { by, baseVersion });
 }
 
 export function getArtifact(artifactsHome, slug) {
@@ -139,7 +184,7 @@ export function getArtifact(artifactsHome, slug) {
   const path = join(artifactsHome, `${slug}${metadata.ext}`);
   if (!existsSync(path)) throw new Error(`Artifact file not found: ${path}`);
   const content = readFileSync(path, 'utf-8');
-  return { slug, ...metadata, content, version: metadata.versions.length + 1 };
+  return { slug, ...metadata, content, version: currentVersion(metadata) };
 }
 
 export function getArtifactRaw(artifactsHome, slug) {
@@ -169,24 +214,22 @@ export function deleteArtifact(artifactsHome, slug) {
 export function listVersions(artifactsHome, slug) {
   const metadata = getArtifactMetadata(artifactsHome, slug);
   if (!metadata) throw new Error(`Artifact not found: ${slug}`);
-  return metadata.versions.map(v => ({ version: v.version, timestamp: v.timestamp }));
+  return metadata.versions.map(v => ({ version: v.version, timestamp: v.timestamp, by: v.by }));
 }
 
-export function restoreVersion(artifactsHome, slug, version) {
+/** @param {{ by?: 'agent' | 'user', baseVersion?: number }} [options]  as for updateArtifact */
+export function restoreVersion(artifactsHome, slug, version, { by = 'agent', baseVersion } = {}) {
   const metadata = getArtifactMetadata(artifactsHome, slug);
   if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  checkBaseVersion(slug, metadata, baseVersion);
   const versionInfo = metadata.versions.find(v => v.version === version);
   if (!versionInfo) throw new Error(`Version ${version} not found for artifact ${slug}`);
   const path = join(artifactsHome, `${slug}${metadata.ext}`);
-  const newVersionNum = metadata.versions.length + 1;
-  const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
-  if (!existsSync(versionPath)) mkdirSync(versionPath, { recursive: true, mode: 0o700 });
-  const archivePath = getVersionPath(artifactsHome, slug, newVersionNum, metadata.ext);
-  if (existsSync(path)) copyFileSync(path, archivePath);
-  copyFileSync(getVersionPath(artifactsHome, slug, versionInfo.version, metadata.ext), path);
   const now = new Date().toISOString();
+  archiveCurrentContent(artifactsHome, slug, metadata, now);
+  copyFileSync(getVersionPath(artifactsHome, slug, versionInfo.version, metadata.ext), path);
   metadata.updatedAt = now;
-  metadata.versions.push({ version: newVersionNum, timestamp: now });
+  metadata.updatedBy = by;
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);
@@ -213,7 +256,7 @@ export function getComments(artifactsHome, slug) {
 
 export default {
   initStorage, generateSlug, readIndex, writeIndex, getArtifactMetadata,
-  createArtifact, updateArtifact, getArtifact, getArtifactRaw, listArtifacts,
+  currentVersion, createArtifact, updateArtifact, editArtifactText, getArtifact, getArtifactRaw, listArtifacts,
   deleteArtifact, listVersions, restoreVersion, getTypeFromExtension,
   getTypeFromPath, addComment, getComments
 };
