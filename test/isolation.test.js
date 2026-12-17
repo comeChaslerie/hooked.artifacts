@@ -80,10 +80,25 @@ describe('Isolation between users', () => {
     });
 
     it("does not let bob read alice's artifact over REST", async () => {
-      for (const path of [`/api/artifacts/${slug}`, `/api/artifacts/${slug}/raw`, `/api/artifacts/${slug}/versions`]) {
+      for (const path of [
+        `/api/artifacts/${slug}`, `/api/artifacts/${slug}/raw`, `/api/artifacts/${slug}/versions`, `/api/artifacts/${slug}/history`
+      ]) {
         assert.strictEqual((await api('bob', path)).status, 404, path);
       }
       assert.deepStrictEqual((await api('bob', `/api/artifacts/${slug}/comments`)).body.comments, []);
+    });
+
+    it("does not let bob edit or restore alice's artifact over REST", async () => {
+      for (const [method, path, body] of [
+        ['PUT', `/api/artifacts/${slug}`, { content: 'by bob', baseVersion: 2 }],
+        ['PATCH', `/api/artifacts/${slug}`, { baseVersion: 2, edits: [{ oldText: 'alice', newText: 'bob' }] }],
+        ['POST', `/api/artifacts/${slug}/restore`, { version: 1, baseVersion: 2 }]
+      ]) {
+        assert.strictEqual((await api('bob', path, { method, body })).status, 404, `${method} ${path}`);
+      }
+      const artifact = await callTool('alice', 'artifacts_get', { slug });
+      assert.strictEqual(artifact.content, 'alice v2');
+      assert.strictEqual(artifact.version, 2);
     });
 
     it("does not let bob comment alice's artifact", async () => {

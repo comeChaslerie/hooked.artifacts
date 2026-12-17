@@ -152,8 +152,13 @@ describe('E2E: artifacts serve', () => {
         { method: 'GET', path: `/api/artifacts/${slug}` },
         { method: 'GET', path: `/api/artifacts/${slug}/raw` },
         { method: 'GET', path: `/api/artifacts/${slug}/versions` },
+        { method: 'GET', path: `/api/artifacts/${slug}/history` },
         { method: 'GET', path: `/api/artifacts/${slug}/comments` },
         { method: 'POST', path: `/api/artifacts/${slug}/comments`, body: JSON.stringify({ zone: 'z', comment: 'c' }) },
+        // Sent in this order with valid credentials: each edit is made on the version the previous one left.
+        { method: 'PUT', path: `/api/artifacts/${slug}`, body: JSON.stringify({ content: '<p>ok</p>', baseVersion: 1 }) },
+        { method: 'PATCH', path: `/api/artifacts/${slug}`, body: JSON.stringify({ baseVersion: 2, edits: [{ oldText: 'ok', newText: 'fine' }] }) },
+        { method: 'POST', path: `/api/artifacts/${slug}/restore`, body: JSON.stringify({ version: 1, baseVersion: 3 }) },
         { method: 'POST', path: '/mcp', body: listTools },
         // A valid GET /mcp opens an SSE stream that never ends: only rejected requests are sent there.
         { method: 'GET', path: '/mcp', streams: true }
@@ -231,10 +236,16 @@ describe('E2E: artifacts serve', () => {
         method: 'POST', headers: wrongToken,
         body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_delete', arguments: { slug } } }
       });
+      const before = (await api(`/api/artifacts/${slug}`)).body;
+      await makeHttpRequest(`${config.endpoint}/api/artifacts/${slug}`, {
+        method: 'PUT', headers: wrongToken, body: { content: 'should not be written', baseVersion: before.version }
+      });
 
       const comments = (await api(`/api/artifacts/${slug}/comments`)).body.comments;
       assert(!comments.some(c => c.comment === 'should not be stored'), JSON.stringify(comments));
-      assert.strictEqual((await api(`/api/artifacts/${slug}`)).status, 200);
+      const after = await api(`/api/artifacts/${slug}`);
+      assert.strictEqual(after.status, 200);
+      assert.deepStrictEqual({ content: after.body.content, version: after.body.version }, { content: before.content, version: before.version });
     });
   });
 });

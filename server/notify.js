@@ -62,9 +62,10 @@ export class NotificationManager {
     });
   }
 
-  notifyUpdated(username, slug) {
+  /** @param {'agent' | 'user'} by  an agent over MCP, or a person over REST */
+  notifyUpdated(username, slug, by) {
     this.notifyUser(username, NOTIFICATION_TYPES.ARTIFACTS_UPDATED, {
-      slug, timestamp: new Date().toISOString()
+      slug, by, timestamp: new Date().toISOString()
     });
   }
 

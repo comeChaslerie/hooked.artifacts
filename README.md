@@ -4,7 +4,7 @@
 
 **A self-hosted artifact server for AI agents.**<br>
 Agents publish HTML, Markdown and SVG pages over MCP, every change is versioned,<br>
-and people read and comment them over a plain REST API.
+and people read, edit and comment them over a plain REST API.
 
 [![CI](https://github.com/comeChaslerie/hooked.artifacts/actions/workflows/ci.yml/badge.svg)](https://github.com/comeChaslerie/hooked.artifacts/actions/workflows/ci.yml)
 ![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D%2022-339933?logo=nodedotjs&logoColor=white)
@@ -25,6 +25,7 @@ and people read and comment them over a plain REST API.
 - **Versioned.** An update or a restore never loses the previous content: it becomes a numbered version you can restore.
 - **Multi-user, isolated.** One account and one token per person. An account only ever sees its own artifacts.
 - **Quiet by default.** Listens on loopback only. Without a valid token and an allowed `Host`, every route answers the same `404`, so a scanner cannot even tell the server is there. Request bodies are capped and each user is rate limited.
+- **Editable by people, safely.** A front end can change the words of a page without showing its source, and an edit can never break the markup. An agent never overwrites an edit it has not read.
 - **API only.** MCP for agents, REST for everything else, SSE for live notifications. No web UI to host.
 
 ## How it works
@@ -181,9 +182,9 @@ A client that only speaks stdio can go through a local relay such as [`mcp-remot
 | Tool | Arguments | Returns |
 |------|-----------|---------|
 | `artifacts_create` | `name`, `type`, `content` | `{ slug, url }` |
-| `artifacts_get` | `slug` | `{ slug, name, type, content, version, createdAt, updatedAt }` |
+| `artifacts_get` | `slug` | `{ slug, name, type, content, version, createdAt, updatedAt, updatedBy }` |
 | `artifacts_list` | | `[{ slug, name, type, ext, createdAt, updatedAt, versions }]` |
-| `artifacts_update` | `slug`, `content` | `{ slug, version }`: the number given to the previous content |
+| `artifacts_update` | `slug`, `content`, `baseVersion`? | `{ slug, version }`: the number given to the previous content |
 | `artifacts_delete` | `slug` | `{ slug, deleted: true }`: the artifact goes with all its versions |
 | `artifacts_open` | `slug` | `{ url }` |
 | `artifacts_list_versions` | `slug` | `{ slug, versions: [{ version, timestamp }] }` |
@@ -200,7 +201,11 @@ A client that only speaks stdio can go through a local relay such as [`mcp-remot
 
 **Slugs.** The slug comes from the name: lowercased, spaces turned into `-`, characters outside `a-z`, `0-9`, `_` and `-` dropped. A slug already taken gets `-2`, `-3`, … So `Hello world` becomes `hello-world`.
 
-**Versions.** `artifacts_update` and `artifacts_restore_version` first save the current content as the next numbered version (`v1`, `v2`, …), then write the new content. `artifacts_list_versions` lists these saved versions, and restoring one never loses the content it replaces.
+**Versions.** `artifacts_update` and `artifacts_restore_version` first save the current content as the next numbered version (`v1`, `v2`, …), then write the new content. `artifacts_list_versions` lists these saved versions, and restoring one never loses the content it replaces. The current content is `version` in `artifacts_get`: the number it will get once archived.
+
+**Who wrote what.** `updatedBy` says who wrote the current content: `agent` over MCP, `user` over the [REST edit routes](#edit-from-a-front-end). Each saved version carries the same information as `by`. Artifacts and versions written before this field existed have neither, and all come from an agent.
+
+**After a user edit.** Once a person has edited an artifact, `artifacts_update` refuses to overwrite it until the agent passes `baseVersion`: the error tells it to read the edit with `artifacts_get` first, then to pass the `version` it reported. An agent that writes from its own stale copy therefore cannot erase an edit it has not seen. Once the agent has written again, `baseVersion` is optional again. Given at any time, a `baseVersion` that is no longer the current version is refused.
 
 **URLs.** The `url` of `artifacts_create` and `artifacts_open` is the path `/app/artifacts/{slug}`, for a front end to resolve. This server serves nothing at that path.
 
@@ -210,7 +215,7 @@ A client that only speaks stdio can go through a local relay such as [`mcp-remot
 
 | Notification | Sent after | `params` |
 |--------------|------------|----------|
-| `artifacts/updated` | an update, a restore or a delete | `{ slug, timestamp }` |
+| `artifacts/updated` | an update, a restore or a delete, over MCP or REST | `{ slug, by, timestamp }`: `by` is `agent` or `user` |
 | `artifacts/comment` | a comment posted over REST | `{ slug, zone, comment, timestamp }` |
 
 A stream opened with a token that was since replaced or removed is closed, at the latest at the next notification.
@@ -226,6 +231,10 @@ Every route requires the `Authorization: Bearer <token>` header and an allowed `
 | `GET` | `/api/artifacts/{slug}` | Get artifact metadata and content |
 | `GET` | `/api/artifacts/{slug}/raw` | Get raw artifact content, with its content type |
 | `GET` | `/api/artifacts/{slug}/versions` | List artifact versions |
+| `GET` | `/api/artifacts/{slug}/history` | List what each version changed. See [History](#history) |
+| `PUT` | `/api/artifacts/{slug}` | Replace the content. See [Edit from a front end](#edit-from-a-front-end) |
+| `PATCH` | `/api/artifacts/{slug}` | Edit the visible text of an HTML or SVG artifact |
+| `POST` | `/api/artifacts/{slug}/restore` | Restore a saved version |
 | `POST` | `/api/artifacts/{slug}/comments` | Add a comment to an artifact: `201` |
 | `GET` | `/api/artifacts/{slug}/comments` | Get all comments for an artifact |
 
@@ -236,6 +245,57 @@ curl -s -X POST http://127.0.0.1:4789/api/artifacts/hello-world/comments \
   -H "Authorization: Bearer $ARTIFACTS_TOKEN" \
   -d '{"zone":"h1","comment":"Bigger title, please"}'
 ```
+
+### Edit from a front end
+
+A person can change an artifact from a front end, without going through an agent. Each edit becomes the next version, written by `user`: it can be restored like any other, and the agent [cannot overwrite it unread](#mcp-tools).
+
+**Every edit says which version it was made on**, in `baseVersion`: the `version` that `GET /api/artifacts/{slug}` returned, or that the previous edit answered. When the artifact has changed since (an agent wrote in between), the edit is refused with `409` and the current `version`: reload, then edit again.
+
+| Route | Body | Use |
+|-------|------|-----|
+| `PUT /api/artifacts/{slug}` | `{ content, baseVersion }` | Replace the whole content. For an editor that produces the whole document, such as a WYSIWYG Markdown editor. |
+| `PATCH /api/artifacts/{slug}` | `{ baseVersion, edits: [{ oldText, newText, occurrence? }] }` | Change the words of an HTML or SVG page, without touching its markup. |
+| `POST /api/artifacts/{slug}/restore` | `{ version, baseVersion }` | Restore a saved version: an undo. |
+
+All three answer `200` with `{ slug, version, updatedAt }`, where `version` is the new current version, and notify `artifacts/updated` with `by: "user"`.
+
+#### History
+
+`GET /api/artifacts/{slug}/history` lists every version, newest first, for a front end that shows who changed what and lets a person go back:
+
+```json
+{
+  "slug": "q3-plan",
+  "version": 3,
+  "history": [
+    { "version": 3, "at": "2026-01-03T10:00:00.000Z", "by": "user", "restoredFrom": 1, "change": { "before": "Q4", "after": "Q3" } },
+    { "version": 2, "at": "2026-01-02T10:00:00.000Z", "by": "user", "change": { "before": "Q3", "after": "Q4" } },
+    { "version": 1, "at": "2026-01-01T10:00:00.000Z", "by": "agent", "change": null }
+  ]
+}
+```
+
+- The first entry is the current version. Any other one can be given to `restore` as `version`, with the top-level `version` as `baseVersion`.
+- `at` is when the version was written. (`timestamp` in `/versions` is when it was archived, that is when the next one was written.)
+- `restoredFrom` is there only when the version came from a restore. Restores made before this field existed do not have it.
+- `change` gives the words replaced and the words put in their place, 200 characters at most each. One side is empty when words were only added or removed, both when only the markup, a style or a script changed. Several changes in one version are given as one, from the first to the last. It is `null` for the first version, for an image, and when the file of a version is missing.
+
+**Text edits.** `PATCH` only sees the visible text of the page: never a tag, an attribute, a comment, a `<script>` or a `<style>`. It reads that text as a browser exposes it in a DOM text node (`Node.data`, not `innerText`): entities decoded, line endings as LF, whitespace kept. So a front end can let people click on the rendered page, change a sentence, and send what they saw and what they typed:
+
+```bash
+curl -s -X PATCH http://127.0.0.1:4789/api/artifacts/q3-plan \
+  -H "Authorization: Bearer $ARTIFACTS_TOKEN" \
+  -d '{"baseVersion":3,"edits":[{"oldText":"Q3 roadmap","newText":"Q4 roadmap"}]}'
+```
+
+- `newText` is escaped: typing `<b>` writes `&lt;b&gt;`. An edit cannot break the markup or add any.
+- Everything outside the replaced text stays byte for byte as it was, entities and formatting included.
+- `oldText` must appear exactly once in one run of text, the text between two tags. Text that the page splits across elements (`Hello <b>world</b>`) is edited one run at a time. When it appears several times, as in a table full of `TBD`, `occurrence` picks one: `1` for the first, in document order.
+- Edits apply in order, each on the result of the previous one, all or nothing. When one cannot apply, nothing is written and the answer is `422` with `edit` (its index) and `matches` (how many times `oldText` appears: `0`, or more than one without `occurrence`).
+- A Markdown artifact's source is already its text: replace it with `PUT`. `PATCH` on a `markdown` or `image` artifact answers `400`.
+
+Status codes: `400` invalid body (no `baseVersion`, wrong types), `404` unknown artifact, `409` stale `baseVersion`, `422` text edit that cannot apply.
 
 ## Remote access
 
@@ -307,6 +367,7 @@ Paths are not stored in `index.json`, so `ARTIFACTS_HOME` can be moved. Artifact
 
 - **No TLS.** Keep the server on loopback, or reach it through a VPN or `tailscale serve`.
 - **No web UI.** Nothing is served at the `url` the tools return: a front end has to fetch `/api/artifacts/{slug}/raw` with the token.
+- **Text edits change words, not structure.** Adding a row or moving a block takes a `PUT` of the whole content, or the agent. Text that a page's scripts write at run time is not in the source, so it cannot be edited. Of the named entities, only the common ones are decoded (`&amp;`, `&nbsp;`, `&mdash;`, …): text spanning another one cannot be matched.
 - **No binary images over MCP yet.** An `image` artifact is written exactly as the `content` string received, without base64 decoding, so a PNG does not survive the trip.
 
 ## Development
@@ -318,16 +379,18 @@ npm test   # node --test: nothing to install first
 CI runs a syntax check and the tests on Node.js 22, 24 and the current LTS, for every pull request and every push to `main`.
 
 ```text
-bin/artifacts.js    CLI: serve and user commands
-server/index.js     HTTP server: Host check, authentication, routing, REST API
-server/mcp.js       MCP over Streamable HTTP: JSON-RPC, batches, SSE
-server/tools.js     the eight artifacts_* tools, bound to one user
-server/store.js     files, index.json and versions of one user's directory
-server/users.js     accounts, token hashes, users.json
-server/auth.js      Host allowlist, bearer token, server.json
-server/limits.js    request body cap and per-user rate limit
-server/notify.js    SSE notifications, per user
-test/               unit, isolation, limits and end-to-end tests
+bin/artifacts.js      CLI: serve and user commands
+server/index.js       HTTP server: Host check, authentication, routing, REST API
+server/mcp.js         MCP over Streamable HTTP: JSON-RPC, batches, SSE
+server/tools.js       the eight artifacts_* tools, bound to one user
+server/store.js       files, index.json and versions of one user's directory
+server/text-edits.js  edits of the visible text of HTML and SVG
+server/text-change.js the words that changed between two versions
+server/users.js       accounts, token hashes, users.json
+server/auth.js        Host allowlist, bearer token, server.json
+server/limits.js      request body cap and per-user rate limit
+server/notify.js      SSE notifications, per user
+test/                 unit, isolation, limits and end-to-end tests
 ```
 
 ## License
