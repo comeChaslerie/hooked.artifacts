@@ -11,9 +11,11 @@ import {
 } from './auth.js';
 import {
   getArtifact, getArtifactRaw, listArtifacts, listVersions, listHistory, addComment, getComments,
-  getArtifactMetadata, currentVersion, updateArtifact, editArtifactText, restoreVersion, VersionConflictError
+  getArtifactMetadata, currentVersion, updateArtifact, editArtifactText, convertArtifactBlocks, restoreVersion, VersionConflictError
 } from './store.js';
 import { TextEditError } from './text-edits.js';
+import { BLOCK_TYPES, parseBlocks } from './markdown-blocks.js';
+import { BlockConversionError } from './block-conversions.js';
 import { findUserByToken, findUserByTokenSha256, getUserHome } from './users.js';
 import { MCPServer } from './mcp.js';
 import createTools from './tools.js';
@@ -157,8 +159,10 @@ export class ArtifactsServer {
     }
 
     if (slugMatch && method === 'PATCH') {
-      this.handleUserEdit(req, res, slugMatch[1], { username, userHome }, ({ edits, baseVersion }) => {
-        editArtifactText(userHome, slugMatch[1], edits, { by: 'user', baseVersion });
+      this.handleUserEdit(req, res, slugMatch[1], { username, userHome }, ({ edits, blocks, baseVersion }) => {
+        if (blocks !== undefined && edits !== undefined) throw new Error('Pass either edits or blocks, not both');
+        if (blocks !== undefined) convertArtifactBlocks(userHome, slugMatch[1], blocks, { by: 'user', baseVersion });
+        else editArtifactText(userHome, slugMatch[1], edits, { by: 'user', baseVersion });
       });
       return;
     }
@@ -166,6 +170,7 @@ export class ArtifactsServer {
     if (slugMatch && method === 'GET') {
       try {
         const artifact = getArtifact(userHome, slugMatch[1]);
+        if (artifact.type === 'markdown') Object.assign(artifact, { blockTypes: BLOCK_TYPES, blocks: parseBlocks(artifact.content) });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(artifact));
       } catch (err) {
@@ -283,6 +288,7 @@ export class ArtifactsServer {
     } catch (err) {
       if (err instanceof VersionConflictError) return this.sendJson(res, 409, { error: err.message, version: err.currentVersion });
       if (err instanceof TextEditError) return this.sendJson(res, 422, { error: err.message, edit: err.edit, matches: err.matches });
+      if (err instanceof BlockConversionError) return this.sendJson(res, 422, { error: err.message, block: err.block });
       this.sendJson(res, 400, { error: err.message });
     }
   }

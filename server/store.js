@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync, copyFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { applyTextEdits } from './text-edits.js';
+import { convertBlocks } from './block-conversions.js';
 import { describeTextChange } from './text-change.js';
 
 const TYPE_EXTENSIONS = {
@@ -183,6 +184,18 @@ export function editArtifactText(artifactsHome, slug, edits, { by = 'agent', bas
   return updateArtifact(artifactsHome, slug, applyTextEdits(artifact.content, edits), { by, baseVersion });
 }
 
+/**
+ * Changes the type of blocks (see block-conversions.js) of a Markdown artifact.
+ * @param {{ by?: 'agent' | 'user', baseVersion?: number }} [options]  as for updateArtifact
+ */
+export function convertArtifactBlocks(artifactsHome, slug, conversions, { by = 'agent', baseVersion } = {}) {
+  const artifact = getArtifact(artifactsHome, slug);
+  // Checked first: on a stale version, the ids name other blocks.
+  checkBaseVersion(slug, artifact, baseVersion);
+  if (artifact.type !== 'markdown') throw new Error(`Only markdown artifacts have blocks to convert, not ${artifact.type}`);
+  return updateArtifact(artifactsHome, slug, convertBlocks(artifact.content, conversions), { by, baseVersion });
+}
+
 export function getArtifact(artifactsHome, slug) {
   const metadata = getArtifactMetadata(artifactsHome, slug);
   if (!metadata) throw new Error(`Artifact not found: ${slug}`);
@@ -286,7 +299,7 @@ export function getComments(artifactsHome, slug) {
 
 export default {
   initStorage, generateSlug, readIndex, writeIndex, getArtifactMetadata,
-  currentVersion, createArtifact, updateArtifact, editArtifactText, getArtifact, getArtifactRaw, listArtifacts,
+  currentVersion, createArtifact, updateArtifact, editArtifactText, convertArtifactBlocks, getArtifact, getArtifactRaw, listArtifacts,
   deleteArtifact, listVersions, listHistory, restoreVersion, getTypeFromExtension,
   getTypeFromPath, addComment, getComments
 };
