@@ -138,6 +138,58 @@ describe('Edits over REST', () => {
     });
   });
 
+  describe('PATCH /api/artifacts/{slug} with blocks', () => {
+    const patch = (slug, body) => api(`/api/artifacts/${slug}`, { method: 'PATCH', body });
+
+    it('converts a block the GET route named, as the next version, written by the user', async () => {
+      const slug = await create('markdown', '# Plan\n\nGoals\n');
+      const { version, blocks, blockTypes } = (await api(`/api/artifacts/${slug}`)).body;
+      assert.deepStrictEqual(blocks.map(({ id, type }) => ({ id, type })), [{ id: 0, type: 'heading-1' }, { id: 1, type: 'paragraph' }]);
+      assert.ok(blockTypes.includes('heading-2'));
+
+      const response = await patch(slug, { baseVersion: version, blocks: [{ id: 1, type: 'heading-2' }] });
+
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.body.version, 2);
+      assert.strictEqual(await contentOf(slug), '# Plan\n\n## Goals\n');
+      assert.strictEqual((await api(`/api/artifacts/${slug}`)).body.updatedBy, 'user');
+      await api(`/api/artifacts/${slug}/restore`, { method: 'POST', body: { version: 1, baseVersion: 2 } });
+      assert.strictEqual(await contentOf(slug), '# Plan\n\nGoals\n');
+    });
+
+    it('answers 422 with the block that cannot be converted, and converts none', async () => {
+      const slug = await create('markdown', 'Goals\n\n---');
+      const response = await patch(slug, { baseVersion: 1, blocks: [{ id: 0, type: 'quote' }, { id: 1, type: 'quote' }] });
+      assert.strictEqual(response.status, 422);
+      assert.strictEqual(response.body.block, 1);
+      assert.strictEqual(await contentOf(slug), 'Goals\n\n---');
+      assert.deepStrictEqual((await api(`/api/artifacts/${slug}/versions`)).body.versions, []);
+    });
+
+    it('answers 409 to a stale baseVersion before looking at the blocks', async () => {
+      const slug = await create('markdown', 'one');
+      await callTool('artifacts_update', { slug, content: 'two' });
+      const response = await patch(slug, { baseVersion: 1, blocks: [{ id: 9, type: 'quote' }] });
+      assert.strictEqual(response.status, 409);
+      assert.strictEqual(response.body.version, 2);
+    });
+
+    it('answers 400 without baseVersion, to an unknown type, with edits too, and to an HTML artifact', async () => {
+      const slug = await create('markdown', 'one');
+      const blocks = [{ id: 0, type: 'quote' }];
+      assert.strictEqual((await patch(slug, { blocks })).status, 400);
+      assert.strictEqual((await patch(slug, { baseVersion: 1, blocks: [{ id: 0, type: 'table' }] })).status, 400);
+      assert.strictEqual((await patch(slug, { baseVersion: 1, blocks, edits: [{ oldText: 'one', newText: 'two' }] })).status, 400);
+      assert.strictEqual((await patch(await create('html', '<p>one</p>'), { baseVersion: 1, blocks })).status, 400);
+      assert.strictEqual(await contentOf(slug), 'one');
+    });
+
+    it('gives no blocks for an HTML artifact', async () => {
+      const artifact = (await api(`/api/artifacts/${await create('html', '<p>one</p>')}`)).body;
+      assert.strictEqual('blocks' in artifact, false);
+    });
+  });
+
   describe('POST /api/artifacts/{slug}/restore', () => {
     it('restores a version as the next one, written by the user', async () => {
       const slug = await create('markdown', 'v1');

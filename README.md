@@ -228,12 +228,12 @@ Every route requires the `Authorization: Bearer <token>` header and an allowed `
 |--------|----------|-------------|
 | `GET` | `/api/health` | Health check: `{ "ok": true }` |
 | `GET` | `/api/artifacts` | List all artifacts |
-| `GET` | `/api/artifacts/{slug}` | Get artifact metadata and content |
+| `GET` | `/api/artifacts/{slug}` | Get artifact metadata and content, with its [blocks](#markdown-blocks) for a Markdown one |
 | `GET` | `/api/artifacts/{slug}/raw` | Get raw artifact content, with its content type |
 | `GET` | `/api/artifacts/{slug}/versions` | List artifact versions |
 | `GET` | `/api/artifacts/{slug}/history` | List what each version changed. See [History](#history) |
 | `PUT` | `/api/artifacts/{slug}` | Replace the content. See [Edit from a front end](#edit-from-a-front-end) |
-| `PATCH` | `/api/artifacts/{slug}` | Edit the visible text of an HTML or SVG artifact |
+| `PATCH` | `/api/artifacts/{slug}` | Edit the visible text of an HTML or SVG artifact, or change the type of Markdown blocks |
 | `POST` | `/api/artifacts/{slug}/restore` | Restore a saved version |
 | `POST` | `/api/artifacts/{slug}/comments` | Add a comment to an artifact: `201` |
 | `GET` | `/api/artifacts/{slug}/comments` | Get all comments for an artifact |
@@ -256,9 +256,10 @@ A person can change an artifact from a front end, without going through an agent
 |-------|------|-----|
 | `PUT /api/artifacts/{slug}` | `{ content, baseVersion }` | Replace the whole content. For an editor that produces the whole document, such as a WYSIWYG Markdown editor. |
 | `PATCH /api/artifacts/{slug}` | `{ baseVersion, edits: [{ oldText, newText, occurrence? }] }` | Change the words of an HTML or SVG page, without touching its markup. |
+| `PATCH /api/artifacts/{slug}` | `{ baseVersion, blocks: [{ id, type }] }` | Change the type of [Markdown blocks](#markdown-blocks): a paragraph becomes a title, a list a quote… |
 | `POST /api/artifacts/{slug}/restore` | `{ version, baseVersion }` | Restore a saved version: an undo. |
 
-All three answer `200` with `{ slug, version, updatedAt }`, where `version` is the new current version, and notify `artifacts/updated` with `by: "user"`.
+All of them answer `200` with `{ slug, version, updatedAt }`, where `version` is the new current version, and notify `artifacts/updated` with `by: "user"`.
 
 #### History
 
@@ -293,9 +294,44 @@ curl -s -X PATCH http://127.0.0.1:4789/api/artifacts/q3-plan \
 - Everything outside the replaced text stays byte for byte as it was, entities and formatting included.
 - `oldText` must appear exactly once in one run of text, the text between two tags. Text that the page splits across elements (`Hello <b>world</b>`) is edited one run at a time. When it appears several times, as in a table full of `TBD`, `occurrence` picks one: `1` for the first, in document order.
 - Edits apply in order, each on the result of the previous one, all or nothing. When one cannot apply, nothing is written and the answer is `422` with `edit` (its index) and `matches` (how many times `oldText` appears: `0`, or more than one without `occurrence`).
-- A Markdown artifact's source is already its text: replace it with `PUT`. `PATCH` on a `markdown` or `image` artifact answers `400`.
+- A Markdown artifact's source is already its text: replace it with `PUT`. `edits` on a `markdown` or `image` artifact answers `400`.
 
-Status codes: `400` invalid body (no `baseVersion`, wrong types), `404` unknown artifact, `409` stale `baseVersion`, `422` text edit that cannot apply.
+#### Markdown blocks
+
+`GET /api/artifacts/{slug}` splits a Markdown artifact into blocks, so that a front end needs no Markdown rule to name one. Render these blocks rather than splitting the source again: the page and the server then always agree on what a block is.
+
+```json
+{
+  "slug": "q3-plan", "type": "markdown", "version": 3, "content": "# Q3 plan\n\n- [x] Hire\n",
+  "blockTypes": ["paragraph", "heading-1", "…", "code"],
+  "blocks": [
+    { "id": 0, "type": "heading-1", "start": 0, "end": 9, "lines": [{ "parts": [{ "text": "Q3 plan", "start": 2 }] }] },
+    { "id": 1, "type": "task-list", "start": 11, "end": 21,
+      "lines": [{ "parts": [{ "text": "Hire", "start": 17 }], "depth": 0, "ordered": false, "checked": true }] }
+  ]
+}
+```
+
+- `blockTypes` lists the types a block can be converted to: `paragraph`, `heading-1` to `heading-6`, `quote`, `bullet-list`, `numbered-list`, `task-list` and `code`. A block of another type (`table`, `html`, `divider`) cannot be converted.
+- `lines` are the lines the reader sees, or the items of a list. A line the source wraps has several `parts`, to be joined by a space. Inline markup (`**bold**`, links) is left in `text`. `start` and `end` are indexes in `content`.
+- A list item has its `depth` and `ordered`, and `checked` when it has a checkbox. A line with `continues` goes on with the item above, after a line break.
+- Blocks are flat: a quote is one block whatever it holds, and a code block or a second paragraph inside a list item is a block of its own, between the two parts of the list.
+
+To change the type of a block, send its `id` and the new `type`:
+
+```bash
+curl -s -X PATCH http://127.0.0.1:4789/api/artifacts/q3-plan \
+  -H "Authorization: Bearer $ARTIFACTS_TOKEN" \
+  -d '{"baseVersion":3,"blocks":[{"id":1,"type":"numbered-list"}]}'
+```
+
+- Every `id` is the one of `baseVersion`, also when one request converts several blocks.
+- The words and their inline markup are kept, and everything outside the block stays byte for byte. A blank line is added next to the block only where it would otherwise merge with its neighbour.
+- What the new type cannot hold is lost: the checkboxes of a task list, the language and the blank lines of a code block, the line breaks and the levels of a list that becomes a title.
+- The result is read again before it is written. When Markdown would not read it as the type asked, or would read another block differently (`# install` from a code block cannot be a paragraph), nothing is written and the answer is `422` with `block`, the id of the block.
+- `blocks` and `edits` in one request, or `blocks` on an artifact that is not Markdown, answer `400`.
+
+Status codes: `400` invalid body (no `baseVersion`, wrong types), `404` unknown artifact, `409` stale `baseVersion`, `422` edit that cannot apply.
 
 ## Remote access
 
@@ -367,7 +403,7 @@ Paths are not stored in `index.json`, so `ARTIFACTS_HOME` can be moved. Artifact
 
 - **No TLS.** Keep the server on loopback, or reach it through a VPN or `tailscale serve`.
 - **No web UI.** Nothing is served at the `url` the tools return: a front end has to fetch `/api/artifacts/{slug}/raw` with the token.
-- **Text edits change words, not structure.** Adding a row or moving a block takes a `PUT` of the whole content, or the agent. Text that a page's scripts write at run time is not in the source, so it cannot be edited. Of the named entities, only the common ones are decoded (`&amp;`, `&nbsp;`, `&mdash;`, …): text spanning another one cannot be matched.
+- **Edits change words and the type of Markdown blocks, not structure.** Adding a row or moving a block takes a `PUT` of the whole content, or the agent. Text that a page's scripts write at run time is not in the source, so it cannot be edited. Of the named entities, only the common ones are decoded (`&amp;`, `&nbsp;`, `&mdash;`, …): text spanning another one cannot be matched.
 - **No binary images over MCP yet.** An `image` artifact is written exactly as the `content` string received, without base64 decoding, so a PNG does not survive the trip.
 
 ## Development
@@ -385,6 +421,8 @@ server/mcp.js         MCP over Streamable HTTP: JSON-RPC, batches, SSE
 server/tools.js       the eight artifacts_* tools, bound to one user
 server/store.js       files, index.json and versions of one user's directory
 server/text-edits.js  edits of the visible text of HTML and SVG
+server/markdown-blocks.js   the blocks of a Markdown source
+server/block-conversions.js changes of the type of Markdown blocks
 server/text-change.js the words that changed between two versions
 server/users.js       accounts, token hashes, users.json
 server/auth.js        Host allowlist, bearer token, server.json
