@@ -231,6 +231,7 @@ Every route requires the `Authorization: Bearer <token>` header and an allowed `
 | `GET` | `/api/artifacts/{slug}` | Get artifact metadata and content |
 | `GET` | `/api/artifacts/{slug}/raw` | Get raw artifact content, with its content type |
 | `GET` | `/api/artifacts/{slug}/versions` | List artifact versions |
+| `GET` | `/api/artifacts/{slug}/history` | List what each version changed. See [History](#history) |
 | `PUT` | `/api/artifacts/{slug}` | Replace the content. See [Edit from a front end](#edit-from-a-front-end) |
 | `PATCH` | `/api/artifacts/{slug}` | Edit the visible text of an HTML or SVG artifact |
 | `POST` | `/api/artifacts/{slug}/restore` | Restore a saved version |
@@ -258,6 +259,27 @@ A person can change an artifact from a front end, without going through an agent
 | `POST /api/artifacts/{slug}/restore` | `{ version, baseVersion }` | Restore a saved version: an undo. |
 
 All three answer `200` with `{ slug, version, updatedAt }`, where `version` is the new current version, and notify `artifacts/updated` with `by: "user"`.
+
+#### History
+
+`GET /api/artifacts/{slug}/history` lists every version, newest first, for a front end that shows who changed what and lets a person go back:
+
+```json
+{
+  "slug": "q3-plan",
+  "version": 3,
+  "history": [
+    { "version": 3, "at": "2026-01-03T10:00:00.000Z", "by": "user", "restoredFrom": 1, "change": { "before": "Q4", "after": "Q3" } },
+    { "version": 2, "at": "2026-01-02T10:00:00.000Z", "by": "user", "change": { "before": "Q3", "after": "Q4" } },
+    { "version": 1, "at": "2026-01-01T10:00:00.000Z", "by": "agent", "change": null }
+  ]
+}
+```
+
+- The first entry is the current version. Any other one can be given to `restore` as `version`, with the top-level `version` as `baseVersion`.
+- `at` is when the version was written. (`timestamp` in `/versions` is when it was archived, that is when the next one was written.)
+- `restoredFrom` is there only when the version came from a restore. Restores made before this field existed do not have it.
+- `change` gives the words replaced and the words put in their place, 200 characters at most each. One side is empty when words were only added or removed, both when only the markup, a style or a script changed. Several changes in one version are given as one, from the first to the last. It is `null` for the first version, for an image, and when the file of a version is missing.
 
 **Text edits.** `PATCH` only sees the visible text of the page: never a tag, an attribute, a comment, a `<script>` or a `<style>`. It reads that text as a browser exposes it in a DOM text node (`Node.data`, not `innerText`): entities decoded, line endings as LF, whitespace kept. So a front end can let people click on the rendered page, change a sentence, and send what they saw and what they typed:
 
@@ -363,6 +385,7 @@ server/mcp.js         MCP over Streamable HTTP: JSON-RPC, batches, SSE
 server/tools.js       the eight artifacts_* tools, bound to one user
 server/store.js       files, index.json and versions of one user's directory
 server/text-edits.js  edits of the visible text of HTML and SVG
+server/text-change.js the words that changed between two versions
 server/users.js       accounts, token hashes, users.json
 server/auth.js        Host allowlist, bearer token, server.json
 server/limits.js      request body cap and per-user rate limit

@@ -10,7 +10,7 @@ import {
   DEFAULT_LISTEN_HOST, getArtifactsHome, buildAllowedHosts, isAllowedHost, getBearerToken, getLocalEndpoint, writeServerConfig
 } from './auth.js';
 import {
-  getArtifact, getArtifactRaw, listArtifacts, listVersions, addComment, getComments,
+  getArtifact, getArtifactRaw, listArtifacts, listVersions, listHistory, addComment, getComments,
   getArtifactMetadata, currentVersion, updateArtifact, editArtifactText, restoreVersion, VersionConflictError
 } from './store.js';
 import { TextEditError } from './text-edits.js';
@@ -214,6 +214,17 @@ export class ArtifactsServer {
         if (!Number.isInteger(version)) throw new Error('version must be an integer');
         restoreVersion(userHome, restoreMatch[1], version, { by: 'user', baseVersion });
       });
+      return;
+    }
+
+    const historyMatch = pathname.match(/^\/api\/artifacts\/([^\/\?]+)\/history$/);
+    if (historyMatch && method === 'GET') {
+      try {
+        const history = listHistory(userHome, historyMatch[1]);
+        this.sendJson(res, 200, { slug: historyMatch[1], version: history[0].version, history });
+      } catch (err) {
+        this.sendJson(res, 404, { error: err.message });
+      }
       return;
     }
 

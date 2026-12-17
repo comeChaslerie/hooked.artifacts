@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync, copyFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { applyTextEdits } from './text-edits.js';
+import { describeTextChange } from './text-change.js';
 
 const TYPE_EXTENSIONS = {
   html: ['.html'],
@@ -97,14 +98,17 @@ function checkBaseVersion(slug, metadata, baseVersion) {
   }
 }
 
-// Archives the current content under its version number, recording who had written it.
+// Archives the current content under its version number, recording who had written it and, for a
+// restored content, which version it came from.
 function archiveCurrentContent(artifactsHome, slug, metadata, timestamp) {
   const versionNum = currentVersion(metadata);
   const versionPath = join(artifactsHome, VERSIONS_DIR, slug);
   if (!existsSync(versionPath)) mkdirSync(versionPath, { recursive: true, mode: 0o700 });
   const path = join(artifactsHome, `${slug}${metadata.ext}`);
   if (existsSync(path)) copyFileSync(path, getVersionPath(artifactsHome, slug, versionNum, metadata.ext));
-  metadata.versions.push({ version: versionNum, timestamp, by: metadata.updatedBy ?? 'agent' });
+  metadata.versions.push({
+    version: versionNum, timestamp, by: metadata.updatedBy ?? 'agent', restoredFrom: metadata.restoredFrom
+  });
   return versionNum;
 }
 
@@ -158,6 +162,7 @@ export function updateArtifact(artifactsHome, slug, content, { by = 'agent', bas
   }
   metadata.updatedAt = now;
   metadata.updatedBy = by;
+  delete metadata.restoredFrom;
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);
@@ -217,6 +222,30 @@ export function listVersions(artifactsHome, slug) {
   return metadata.versions.map(v => ({ version: v.version, timestamp: v.timestamp, by: v.by }));
 }
 
+/**
+ * Every version of an artifact, newest first, the current one included: who wrote it, when, the
+ * version it restored if any, and the words it changed (see text-change.js; null for the first
+ * version, and when the file of a version is missing).
+ */
+export function listHistory(artifactsHome, slug) {
+  const metadata = getArtifactMetadata(artifactsHome, slug);
+  if (!metadata) throw new Error(`Artifact not found: ${slug}`);
+  const { type, ext, createdAt, versions } = metadata;
+  const current = { version: currentVersion(metadata), by: metadata.updatedBy, restoredFrom: metadata.restoredFrom };
+
+  let previousContent = null;
+  const history = [...versions, current].map(({ version, by, restoredFrom }, i) => {
+    const path = version === current.version
+      ? join(artifactsHome, `${slug}${ext}`) : getVersionPath(artifactsHome, slug, version, ext);
+    const content = existsSync(path) ? readFileSync(path, 'utf-8') : null;
+    const change = previousContent === null || content === null ? null : describeTextChange(type, previousContent, content);
+    previousContent = content;
+    // A saved version's timestamp is when it was archived: when the next one was written.
+    return { version, at: i === 0 ? createdAt : versions[i - 1].timestamp, by: by ?? 'agent', restoredFrom, change };
+  });
+  return history.reverse();
+}
+
 /** @param {{ by?: 'agent' | 'user', baseVersion?: number }} [options]  as for updateArtifact */
 export function restoreVersion(artifactsHome, slug, version, { by = 'agent', baseVersion } = {}) {
   const metadata = getArtifactMetadata(artifactsHome, slug);
@@ -230,6 +259,7 @@ export function restoreVersion(artifactsHome, slug, version, { by = 'agent', bas
   copyFileSync(getVersionPath(artifactsHome, slug, versionInfo.version, metadata.ext), path);
   metadata.updatedAt = now;
   metadata.updatedBy = by;
+  metadata.restoredFrom = versionInfo.version;
   const index = readIndex(artifactsHome);
   index[slug] = metadata;
   writeIndex(artifactsHome, index);
@@ -257,6 +287,6 @@ export function getComments(artifactsHome, slug) {
 export default {
   initStorage, generateSlug, readIndex, writeIndex, getArtifactMetadata,
   currentVersion, createArtifact, updateArtifact, editArtifactText, getArtifact, getArtifactRaw, listArtifacts,
-  deleteArtifact, listVersions, restoreVersion, getTypeFromExtension,
+  deleteArtifact, listVersions, listHistory, restoreVersion, getTypeFromExtension,
   getTypeFromPath, addComment, getComments
 };

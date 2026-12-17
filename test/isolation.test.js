@@ -80,7 +80,9 @@ describe('Isolation between users', () => {
     });
 
     it("does not let bob read alice's artifact over REST", async () => {
-      for (const path of [`/api/artifacts/${slug}`, `/api/artifacts/${slug}/raw`, `/api/artifacts/${slug}/versions`]) {
+      for (const path of [
+        `/api/artifacts/${slug}`, `/api/artifacts/${slug}/raw`, `/api/artifacts/${slug}/versions`, `/api/artifacts/${slug}/history`
+      ]) {
         assert.strictEqual((await api('bob', path)).status, 404, path);
       }
       assert.deepStrictEqual((await api('bob', `/api/artifacts/${slug}/comments`)).body.comments, []);

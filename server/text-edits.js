@@ -94,7 +94,7 @@ function escapeText(text) {
  * of `text` starts in the markup, and `offsets[text.length]` where the run ends, so that a match in
  * the decoded text maps back to the exact span of markup it was read from.
  */
-function visibleTextRuns(markup) {
+export function visibleTextRuns(markup) {
   const runs = [];
   let run = null;
   const append = (text, offset) => {

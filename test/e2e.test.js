@@ -152,6 +152,7 @@ describe('E2E: artifacts serve', () => {
         { method: 'GET', path: `/api/artifacts/${slug}` },
         { method: 'GET', path: `/api/artifacts/${slug}/raw` },
         { method: 'GET', path: `/api/artifacts/${slug}/versions` },
+        { method: 'GET', path: `/api/artifacts/${slug}/history` },
         { method: 'GET', path: `/api/artifacts/${slug}/comments` },
         { method: 'POST', path: `/api/artifacts/${slug}/comments`, body: JSON.stringify({ zone: 'z', comment: 'c' }) },
         // Sent in this order with valid credentials: each edit is made on the version the previous one left.
