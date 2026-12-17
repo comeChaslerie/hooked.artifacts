@@ -25,7 +25,7 @@ and people read, edit and comment them over a plain REST API.
 - **Versioned.** An update or a restore never loses the previous content: it becomes a numbered version you can restore.
 - **Multi-user, isolated.** One account and one token per person. An account only ever sees its own artifacts.
 - **Quiet by default.** Listens on loopback only. Without a valid token and an allowed `Host`, every route answers the same `404`, so a scanner cannot even tell the server is there. Request bodies are capped and each user is rate limited.
-- **Editable by people, safely.** A front end can change the words of a page without showing its source, and an edit can never break the markup. An agent never overwrites an edit it has not read.
+- **Editable by people, safely.** A front end can change the words of a page, or move its blocks, without showing its source, and an edit can never break the markup. An agent never overwrites an edit it has not read.
 - **API only.** MCP for agents, REST for everything else, SSE for live notifications. No web UI to host.
 
 ## How it works
@@ -228,12 +228,12 @@ Every route requires the `Authorization: Bearer <token>` header and an allowed `
 |--------|----------|-------------|
 | `GET` | `/api/health` | Health check: `{ "ok": true }` |
 | `GET` | `/api/artifacts` | List all artifacts |
-| `GET` | `/api/artifacts/{slug}` | Get artifact metadata and content, with its [blocks](#markdown-blocks) for a Markdown one |
+| `GET` | `/api/artifacts/{slug}` | Get artifact metadata and content, with its [blocks](#markdown-blocks) for a Markdown one. `?elementIds=1` for an HTML one: see [Moves](#moves) |
 | `GET` | `/api/artifacts/{slug}/raw` | Get raw artifact content, with its content type |
 | `GET` | `/api/artifacts/{slug}/versions` | List artifact versions |
 | `GET` | `/api/artifacts/{slug}/history` | List what each version changed. See [History](#history) |
 | `PUT` | `/api/artifacts/{slug}` | Replace the content. See [Edit from a front end](#edit-from-a-front-end) |
-| `PATCH` | `/api/artifacts/{slug}` | Edit the visible text of an HTML or SVG artifact, or change the type of Markdown blocks |
+| `PATCH` | `/api/artifacts/{slug}` | Edit the visible text of an HTML or SVG artifact, change the type of Markdown blocks, or move an element of an HTML artifact |
 | `POST` | `/api/artifacts/{slug}/restore` | Restore a saved version |
 | `POST` | `/api/artifacts/{slug}/comments` | Add a comment to an artifact: `201` |
 | `GET` | `/api/artifacts/{slug}/comments` | Get all comments for an artifact |
@@ -257,6 +257,7 @@ A person can change an artifact from a front end, without going through an agent
 | `PUT /api/artifacts/{slug}` | `{ content, baseVersion }` | Replace the whole content. For an editor that produces the whole document, such as a WYSIWYG Markdown editor. |
 | `PATCH /api/artifacts/{slug}` | `{ baseVersion, edits: [{ oldText, newText, occurrence? }] }` | Change the words of an HTML or SVG page, without touching its markup. |
 | `PATCH /api/artifacts/{slug}` | `{ baseVersion, blocks: [{ id, type }] }` | Change the type of [Markdown blocks](#markdown-blocks): a paragraph becomes a title, a list a quote… |
+| `PATCH /api/artifacts/{slug}` | `{ baseVersion, move: { element, before \| after } }` | Move an element of an HTML page. See [Moves](#moves). |
 | `POST /api/artifacts/{slug}/restore` | `{ version, baseVersion }` | Restore a saved version: an undo. |
 
 All of them answer `200` with `{ slug, version, updatedAt }`, where `version` is the new current version, and notify `artifacts/updated` with `by: "user"`.
@@ -331,6 +332,26 @@ curl -s -X PATCH http://127.0.0.1:4789/api/artifacts/q3-plan \
 - The result is read again before it is written. When Markdown would not read it as the type asked, or would read another block differently (`# install` from a code block cannot be a paragraph), nothing is written and the answer is `422` with `block`, the id of the block.
 - `blocks` and `edits` in one request, or `blocks` on an artifact that is not Markdown, answer `400`.
 
+#### Moves
+
+A person can drag an element of an HTML page before or after another one, in the same container or not. The front end shows the page and sends two ids; the server finds the elements in the source, checks the move and rewrites the page.
+
+1. `GET /api/artifacts/{slug}?elementIds=1` answers the artifact with a `data-artifact-element="<id>"` attribute on each element that can be moved. This copy is for display only: never save it. Without the parameter, and in every other route, the content is as written.
+2. `PATCH` sends the ids of the element to move and of the one it goes next to:
+
+```bash
+curl -s -X PATCH http://127.0.0.1:4789/api/artifacts/q3-plan \
+  -H "Authorization: Bearer $ARTIFACTS_TOKEN" \
+  -d '{"baseVersion":3,"move":{"element":12,"before":7}}'
+```
+
+- **Ids belong to one version.** They come from the source and are not stored. A text edit keeps them; after a move, get the page again.
+- **Only the place changes.** The element keeps its source byte for byte, and so does the rest of the page. The blank space between the element and its neighbour goes with it.
+- **An element without an id cannot be moved**: one that a script of the page creates, what is inside an inline `<svg>`, a table cell or caption, a `<summary>`, anything that does not show (`<script>`, `<style>`, …). If a script copies an element, the copy has the same id: let people drag only the elements whose id is unique in the page.
+- `422`, with the reason in `error` and nothing written: the element would go inside itself, is already there, or has no place there (a `<tr>` outside a table, a block inside a `<p>`, a `<li>` outside a list). The server reads the rewritten page as a browser would, and refuses it if anything else than this element changed place.
+- **In doubt, nothing moves.** In some malformed pages (formatting tags closed in the wrong order, content directly in a `<table>`), the browser rearranges the source, so a place on screen is not a place in the source. Such a page has no id at all, and a move answers `422`.
+- One move per request, and no `edits` or `blocks` with it.
+
 Status codes: `400` invalid body (no `baseVersion`, wrong types), `404` unknown artifact, `409` stale `baseVersion`, `422` edit that cannot apply.
 
 ## Remote access
@@ -403,7 +424,7 @@ Paths are not stored in `index.json`, so `ARTIFACTS_HOME` can be moved. Artifact
 
 - **No TLS.** Keep the server on loopback, or reach it through a VPN or `tailscale serve`.
 - **No web UI.** Nothing is served at the `url` the tools return: a front end has to fetch `/api/artifacts/{slug}/raw` with the token.
-- **Edits change words and the type of Markdown blocks, not structure.** Adding a row or moving a block takes a `PUT` of the whole content, or the agent. Text that a page's scripts write at run time is not in the source, so it cannot be edited. Of the named entities, only the common ones are decoded (`&amp;`, `&nbsp;`, `&mdash;`, …): text spanning another one cannot be matched.
+- **Edits change words, the type of Markdown blocks and the place of HTML elements, nothing else.** Adding a row, or putting an element in an empty container (a move needs a neighbour), takes a `PUT` of the whole content, or the agent. Text that a page's scripts write at run time is not in the source, so it cannot be edited. Of the named entities, only the common ones are decoded (`&amp;`, `&nbsp;`, `&mdash;`, …): text spanning another one cannot be matched.
 - **No binary images over MCP yet.** An `image` artifact is written exactly as the `content` string received, without base64 decoding, so a PNG does not survive the trip.
 
 ## Development
@@ -423,6 +444,8 @@ server/store.js       files, index.json and versions of one user's directory
 server/text-edits.js  edits of the visible text of HTML and SVG
 server/markdown-blocks.js   the blocks of a Markdown source
 server/block-conversions.js changes of the type of Markdown blocks
+server/element-moves.js     moves of an element in HTML, and the ids that name elements
+server/element-tree.js      the elements of an HTML page as a browser reads them, with their place in the source
 server/text-change.js the words that changed between two versions
 server/users.js       accounts, token hashes, users.json
 server/auth.js        Host allowlist, bearer token, server.json

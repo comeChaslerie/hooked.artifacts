@@ -190,6 +190,60 @@ describe('Edits over REST', () => {
     });
   });
 
+  describe('PATCH /api/artifacts/{slug} with a move', () => {
+    const PAGE = '<h1>Plan</h1>\n<p>one</p>\n<p>two</p>\n';
+    const patch = (slug, body) => api(`/api/artifacts/${slug}`, { method: 'PATCH', body });
+
+    it('gives the elements their ids on demand, and never saves them', async () => {
+      const slug = await create('html', PAGE);
+      const { version, content } = (await api(`/api/artifacts/${slug}?elementIds=1`)).body;
+      assert.strictEqual(version, 1);
+      assert.strictEqual(content, '<h1 data-artifact-element="1">Plan</h1>\n<p data-artifact-element="2">one</p>\n<p data-artifact-element="3">two</p>\n');
+
+      const response = await patch(slug, { baseVersion: 1, move: { element: 3, before: 2 } });
+
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.body.version, 2);
+      assert.strictEqual(await contentOf(slug), '<h1>Plan</h1>\n<p>two</p>\n<p>one</p>\n');
+      assert.strictEqual((await api(`/api/artifacts/${slug}`)).body.updatedBy, 'user');
+    });
+
+    it('keeps the ids through a text edit', async () => {
+      const slug = await create('html', PAGE);
+      await patch(slug, { baseVersion: 1, edits: [{ oldText: 'one', newText: '<b>1</b>' }] });
+      assert.strictEqual((await patch(slug, { baseVersion: 2, move: { element: 3, before: 1 } })).status, 200);
+      assert.strictEqual(await contentOf(slug), '<p>two</p>\n<h1>Plan</h1>\n<p>&lt;b&gt;1&lt;/b&gt;</p>\n');
+    });
+
+    it('answers 409 to a stale baseVersion, whose ids may name other elements', async () => {
+      const slug = await create('html', PAGE);
+      await patch(slug, { baseVersion: 1, move: { element: 3, before: 2 } });
+      const response = await patch(slug, { baseVersion: 1, move: { element: 3, before: 2 } });
+      assert.strictEqual(response.status, 409);
+      assert.strictEqual(response.body.version, 2);
+    });
+
+    it('answers 422 with the reason to a move that cannot apply, and creates no version', async () => {
+      const slug = await create('html', '<ul><li>a</li></ul><p>b</p>');
+      const response = await patch(slug, { baseVersion: 1, move: { element: 2, after: 3 } });
+      assert.strictEqual(response.status, 422);
+      assert.match(response.body.error, /<li> cannot go in <body>/);
+      assert.deepStrictEqual((await api(`/api/artifacts/${slug}/versions`)).body.versions, []);
+    });
+
+    for (const [label, type, body] of [
+      ['an incomplete move', 'html', { move: { element: 1 } }],
+      ['a move and text edits at once', 'html', { move: { element: 3, before: 2 }, edits: [{ oldText: 'one', newText: '1' }] }],
+      ['a move in an SVG', 'svg', { move: { element: 3, before: 2 } }]
+    ]) {
+      it(`answers 400 to ${label}`, async () => {
+        const slug = await create(type, PAGE);
+        assert.strictEqual((await patch(slug, { baseVersion: 1, ...body })).status, 400);
+        assert.strictEqual(await contentOf(slug), PAGE);
+      });
+    }
+  });
+
   describe('POST /api/artifacts/{slug}/restore', () => {
     it('restores a version as the next one, written by the user', async () => {
       const slug = await create('markdown', 'v1');
