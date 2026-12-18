@@ -11,11 +11,13 @@ import {
 } from './auth.js';
 import {
   getArtifact, getArtifactRaw, listArtifacts, listVersions, listHistory, addComment, getComments,
-  getArtifactMetadata, currentVersion, updateArtifact, editArtifactText, convertArtifactBlocks, restoreVersion, VersionConflictError
+  getArtifactMetadata, currentVersion, updateArtifact, editArtifactText, convertArtifactBlocks, moveArtifactElement,
+  restoreVersion, VersionConflictError
 } from './store.js';
 import { TextEditError } from './text-edits.js';
 import { BLOCK_TYPES, parseBlocks } from './markdown-blocks.js';
 import { BlockConversionError } from './block-conversions.js';
+import { ElementMoveError, withElementIds } from './element-moves.js';
 import { findUserByToken, findUserByTokenSha256, getUserHome } from './users.js';
 import { MCPServer } from './mcp.js';
 import createTools from './tools.js';
@@ -159,10 +161,13 @@ export class ArtifactsServer {
     }
 
     if (slugMatch && method === 'PATCH') {
-      this.handleUserEdit(req, res, slugMatch[1], { username, userHome }, ({ edits, blocks, baseVersion }) => {
-        if (blocks !== undefined && edits !== undefined) throw new Error('Pass either edits or blocks, not both');
-        if (blocks !== undefined) convertArtifactBlocks(userHome, slugMatch[1], blocks, { by: 'user', baseVersion });
-        else editArtifactText(userHome, slugMatch[1], edits, { by: 'user', baseVersion });
+      this.handleUserEdit(req, res, slugMatch[1], { username, userHome }, ({ edits, blocks, move, baseVersion }) => {
+        const given = [edits, blocks, move].filter((change) => change !== undefined);
+        if (given.length > 1) throw new Error('Pass only one of edits, blocks and move');
+        const options = { by: 'user', baseVersion };
+        if (blocks !== undefined) convertArtifactBlocks(userHome, slugMatch[1], blocks, options);
+        else if (move !== undefined) moveArtifactElement(userHome, slugMatch[1], move, options);
+        else editArtifactText(userHome, slugMatch[1], edits, options);
       });
       return;
     }
@@ -171,6 +176,7 @@ export class ArtifactsServer {
       try {
         const artifact = getArtifact(userHome, slugMatch[1]);
         if (artifact.type === 'markdown') Object.assign(artifact, { blockTypes: BLOCK_TYPES, blocks: parseBlocks(artifact.content) });
+        if (artifact.type === 'html' && url.searchParams.get('elementIds') === '1') artifact.content = withElementIds(artifact.content);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(artifact));
       } catch (err) {
@@ -289,6 +295,7 @@ export class ArtifactsServer {
       if (err instanceof VersionConflictError) return this.sendJson(res, 409, { error: err.message, version: err.currentVersion });
       if (err instanceof TextEditError) return this.sendJson(res, 422, { error: err.message, edit: err.edit, matches: err.matches });
       if (err instanceof BlockConversionError) return this.sendJson(res, 422, { error: err.message, block: err.block });
+      if (err instanceof ElementMoveError) return this.sendJson(res, 422, { error: err.message });
       this.sendJson(res, 400, { error: err.message });
     }
   }

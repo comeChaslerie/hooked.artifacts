@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync
 import { join, extname } from 'node:path';
 import { applyTextEdits } from './text-edits.js';
 import { convertBlocks } from './block-conversions.js';
+import { moveElement } from './element-moves.js';
 import { describeTextChange } from './text-change.js';
 
 const TYPE_EXTENSIONS = {
@@ -196,6 +197,18 @@ export function convertArtifactBlocks(artifactsHome, slug, conversions, { by = '
   return updateArtifact(artifactsHome, slug, convertBlocks(artifact.content, conversions), { by, baseVersion });
 }
 
+/**
+ * Moves an element (see element-moves.js) of an HTML artifact.
+ * @param {{ by?: 'agent' | 'user', baseVersion?: number }} [options]  as for updateArtifact
+ */
+export function moveArtifactElement(artifactsHome, slug, move, { by = 'agent', baseVersion } = {}) {
+  const artifact = getArtifact(artifactsHome, slug);
+  // Checked before the move: on a stale version, its ids would name other elements.
+  checkBaseVersion(slug, artifact, baseVersion);
+  if (artifact.type !== 'html') throw new Error(`Moves apply to html artifacts, not ${artifact.type}`);
+  return updateArtifact(artifactsHome, slug, moveElement(artifact.content, move), { by, baseVersion });
+}
+
 export function getArtifact(artifactsHome, slug) {
   const metadata = getArtifactMetadata(artifactsHome, slug);
   if (!metadata) throw new Error(`Artifact not found: ${slug}`);
@@ -299,7 +312,8 @@ export function getComments(artifactsHome, slug) {
 
 export default {
   initStorage, generateSlug, readIndex, writeIndex, getArtifactMetadata,
-  currentVersion, createArtifact, updateArtifact, editArtifactText, convertArtifactBlocks, getArtifact, getArtifactRaw, listArtifacts,
+  currentVersion, createArtifact, updateArtifact, editArtifactText, convertArtifactBlocks, moveArtifactElement,
+  getArtifact, getArtifactRaw, listArtifacts,
   deleteArtifact, listVersions, listHistory, restoreVersion, getTypeFromExtension,
   getTypeFromPath, addComment, getComments
 };
